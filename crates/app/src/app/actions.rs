@@ -140,50 +140,73 @@ fn songs(n: usize) -> String {
     if n == 1 { "1 song".to_owned() } else { format!("{} songs", count(n)) }
 }
 
-impl Browser {
-    /// The songs a right-click at `pos` means, moving the cursor there: the picked tracks of the opened album when it
-    /// is on one of them, else the track it is on; on a cover, every track of that album.
-    fn songs_at(&mut self, albums: &[u32], lib: &Library, area: Rect, pos: Pos2, tile: f32) -> Vec<u32> {
-        match &mut self.detail {
-            Some(detail) => {
-                let hit = detail.list.hit(detail_rects(area).rows, TRACK_ROW, pos, detail.lines.len());
-                match hit.and_then(|row| detail.track(row).map(|track| (row, track))) {
-                    Some((_, track)) if detail.picked.contains(&track) => detail.chosen(),
+impl App {
+    /// The list on screen, if it is a playlist's: not an album or an artist opened over one.
+    pub(super) fn listing(&self) -> Option<Listing> {
+        match (&self.place, self.section) {
+            (Place::Section(_), Section::Liked) => Some(Listing::Liked),
+            (Place::Section(_), Section::Playlist(id)) => Some(Listing::Playlist(id)),
+            _ => None,
+        }
+    }
+
+    /// The songs of an artist, as the artist list counts them.
+    pub(super) fn songs_of_artist(&self, row: usize) -> Vec<u32> {
+        let Some(artist) = self.artist_rows.get(row) else { return Vec::new() };
+        let query = Query { artist: Some(artist.id), ..self.query() };
+        self.lib.view(&query, Column::Album, false).rows
+    }
+
+    /// The songs a right-click at `pos` means, moving the cursor there: on an album's page the picked tracks when it
+    /// is on one of them, else the track; on a cover, the album's songs; on an artist, theirs.
+    fn songs_at(&mut self, pos: Pos2, l: &Layout) -> Vec<u32> {
+        let tile = self.settings.cover;
+        match self.form() {
+            Form::Table => match self.songs.hit(songs_rects(l.main).1, SONG_ROW, pos, self.result.rows.len()) {
+                Some(row) => {
+                    if !self.picked.contains(&self.result.rows[row]) {
+                        self.picked.clear();
+                        self.songs.set(row, self.result.rows.len());
+                        self.anchor = row;
+                    }
+                    self.chosen()
+                }
+                None => Vec::new(),
+            },
+            Form::Grid => match Cells::new(l.main, tile).hit(pos, self.albums_grid.scroll, self.albums.len()) {
+                Some(index) => {
+                    self.albums_grid.set(index, self.albums.len());
+                    self.held_tracks(self.albums[index])
+                }
+                None => Vec::new(),
+            },
+            Form::Album => {
+                let Some(album) = &mut self.album else { return Vec::new() };
+                let hit = album.list.hit(detail_rects(l.main).rows, TRACK_ROW, pos, album.lines.len());
+                match hit.and_then(|row| album.track(row).map(|track| (row, track))) {
+                    Some((_, track)) if album.picked.contains(&track) => album.chosen(),
                     Some((row, track)) => {
-                        detail.list.set(row, detail.lines.len());
-                        detail.pick_only(row);
+                        album.list.set(row, album.lines.len());
+                        album.pick_only(row);
                         vec![track]
                     }
                     None => Vec::new(),
                 }
             }
-            None => match Cells::new(area, tile).hit(pos, self.grid.scroll, albums.len()) {
-                Some(index) => {
-                    self.grid.set(index, albums.len());
-                    Detail::open(lib, albums[index], self.state).tracks
+            Form::Artist => {
+                if let (Some(index), Some(page)) = (self.artist_page_hit(pos, l.main), self.artist.as_mut()) {
+                    page.view.set(index, page.len());
+                }
+                self.artist_page_songs_at(pos, l.main)
+            }
+            Form::Artists => match self.artist_list.hit(artists::index_rows(l.main), ARTIST_ROW, pos, self.artist_rows.len()) {
+                Some(row) => {
+                    self.artist_list.set(row, self.artist_rows.len());
+                    self.songs_of_artist(row)
                 }
                 None => Vec::new(),
             },
-        }
-    }
-
-    /// The songs the keyboard is on: the picked tracks of the opened album, or the one under its cursor; or the album
-    /// under the cursor.
-    fn songs_here(&self, albums: &[u32], lib: &Library) -> Vec<u32> {
-        match &self.detail {
-            Some(detail) => detail.chosen(),
-            None => albums.get(self.grid.cursor).map_or_else(Vec::new, |&album| Detail::open(lib, album, self.state).tracks),
-        }
-    }
-}
-
-impl App {
-    /// The list the section on screen is, if it is a playlist's.
-    pub(super) fn listing(&self) -> Option<Listing> {
-        match self.section {
-            Section::Liked => Some(Listing::Liked),
-            Section::Playlist(id) => Some(Listing::Playlist(id)),
-            _ => None,
+            Form::Settings => Vec::new(),
         }
     }
 
@@ -271,8 +294,7 @@ impl App {
     pub(super) fn like_meant(&mut self) {
         let tracks = match (self.focus, self.form()) {
             (Focus::Main, Form::Table) => self.chosen(),
-            (Focus::Main, Form::Grid) => self.albums_browser.detail.as_ref().map_or_else(Vec::new, Detail::chosen),
-            (Focus::Main, Form::Artists) if self.artist_in_grid => self.artist_browser.detail.as_ref().map_or_else(Vec::new, Detail::chosen),
+            (Focus::Main, Form::Album) => self.album.as_ref().map_or_else(Vec::new, Detail::chosen),
             _ => Vec::new(),
         };
         if tracks.is_empty() { self.like_playing() } else { self.toggle_like(&tracks) }
@@ -306,9 +328,8 @@ impl App {
                     columns.last().is_some_and(|time| table_heart(time, row_rect(rows, row - self.songs.top, SONG_ROW)).contains(pos))
                 }).map(|row| self.result.rows[row])
             }
-            Form::Grid => Self::track_heart_hit(&self.albums_browser, l.main, pos),
-            Form::Artists => Self::track_heart_hit(&self.artist_browser, pane_rects(artists_rects(l.main).1).1, pos),
-            Form::Settings => None,
+            Form::Album => self.album.as_ref().and_then(|album| Self::track_heart_hit(album, l.main, pos)),
+            Form::Grid | Form::Artists | Form::Artist | Form::Settings => None,
         };
         match hit.filter(|&id| !self.lib.tracks[id as usize].missing) {
             Some(id) => {
@@ -319,8 +340,7 @@ impl App {
         }
     }
 
-    fn track_heart_hit(browser: &Browser, area: Rect, pos: Pos2) -> Option<u32> {
-        let detail = browser.detail.as_ref()?;
+    fn track_heart_hit(detail: &Detail, area: Rect, pos: Pos2) -> Option<u32> {
         let rows = detail_rects(area).rows;
         let row = detail.list.hit(rows, TRACK_ROW, pos, detail.lines.len())?;
         track_heart(row_rect(rows, row - detail.list.top, TRACK_ROW)).contains(pos).then(|| detail.track(row)).flatten()
@@ -504,33 +524,7 @@ impl App {
         if !l.main.contains(pos) {
             return;
         }
-        let tile = self.settings.cover;
-        let tracks = match self.form() {
-            Form::Table => {
-                let rows = songs_rects(l.main).1;
-                match self.songs.hit(rows, SONG_ROW, pos, self.result.rows.len()) {
-                    Some(row) => {
-                        if !self.picked.contains(&self.result.rows[row]) {
-                            self.picked.clear();
-                            self.songs.set(row, self.result.rows.len());
-                            self.anchor = row;
-                        }
-                        self.chosen()
-                    }
-                    None => Vec::new(),
-                }
-            }
-            Form::Grid => self.albums_browser.songs_at(&self.albums, &self.lib, l.main, pos, tile),
-            Form::Artists => {
-                let pane = artists_rects(l.main).1;
-                if !pane.contains(pos) {
-                    return;
-                }
-                self.artist_in_grid = !self.artist_albums.is_empty();
-                self.artist_browser.songs_at(&self.artist_albums, &self.lib, pane_rects(pane).1, pos, tile)
-            }
-            Form::Settings => Vec::new(),
-        };
+        let tracks = self.songs_at(pos, l);
         self.focus = Focus::Main;
         self.open_song_actions(pos, tracks);
     }
@@ -545,35 +539,37 @@ impl App {
             }
             return;
         }
+        let tile = self.settings.cover;
         let (tracks, at) = match self.form() {
             Form::Table => {
                 let rows = songs_rects(l.main).1;
                 let row = row_rect(rows, self.songs.cursor.saturating_sub(self.songs.top), SONG_ROW);
                 (self.chosen(), pos2(rows.left() + 220.0, row.bottom()))
             }
-            Form::Grid => (self.albums_browser.songs_here(&self.albums, &self.lib), self.keyboard_spot(&self.albums_browser, l.main)),
-            Form::Artists if self.artist_in_grid => {
-                let body = pane_rects(artists_rects(l.main).1).1;
-                (self.artist_browser.songs_here(&self.artist_albums, &self.lib), self.keyboard_spot(&self.artist_browser, body))
+            Form::Grid => {
+                let grid = &self.albums_grid;
+                let songs = self.albums.get(grid.cursor).map_or_else(Vec::new, |&album| self.held_tracks(album));
+                (songs, Cells::new(l.main, tile).cover(grid.cursor, grid.scroll).center())
             }
-            _ => return,
+            Form::Album => {
+                let Some(album) = &self.album else { return };
+                let rows = detail_rects(l.main).rows;
+                let row = row_rect(rows, album.list.cursor.saturating_sub(album.list.top), TRACK_ROW);
+                (album.chosen(), pos2(rows.left() + 160.0, row.bottom()))
+            }
+            Form::Artist => {
+                let Some(page) = &self.artist else { return };
+                let songs = page.album(page.view.cursor).map_or_else(Vec::new, |album| self.held_tracks(album));
+                (songs, page.shelves(l.main, tile).cover(page.view.cursor, page.view.scroll).center())
+            }
+            Form::Artists => {
+                let rows = artists::index_rows(l.main);
+                let row = row_rect(rows, self.artist_list.cursor.saturating_sub(self.artist_list.top), ARTIST_ROW);
+                (self.songs_of_artist(self.artist_list.cursor), pos2(rows.left() + 220.0, row.bottom()))
+            }
+            Form::Settings => return,
         };
         self.open_song_actions(at, tracks);
-    }
-
-    /// Where a menu opened from the keyboard on a browser goes: under the track or the cover the cursor is on.
-    fn keyboard_spot(&self, browser: &Browser, area: Rect) -> Pos2 {
-        match &browser.detail {
-            Some(detail) => {
-                let rows = detail_rects(area).rows;
-                let row = row_rect(rows, detail.list.cursor.saturating_sub(detail.list.top), TRACK_ROW);
-                pos2(rows.left() + 160.0, row.bottom())
-            }
-            None => {
-                let cover = Cells::new(area, self.settings.cover).cover(browser.grid.cursor, browser.grid.scroll);
-                cover.center()
-            }
-        }
     }
 
     /// A press while the menu is open: on a row it does what the row says; anywhere else it closes the menu. Returns

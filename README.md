@@ -18,8 +18,11 @@ and drawn covers, from [`tools/make_demo_library.py`](tools/make_demo_library.py
 ## What it does
 
 - **Albums, Artists, Songs**, like the music players you know. Every album
-  with its cover; an artist's albums beside the list of artists; every song in
-  one sortable table.
+  with its cover; a page for each artist, with their albums, singles and EPs,
+  and the records they appear on; every song in one sortable table.
+- **Click through.** Every artist and album name is a link: in the song
+  table, under the covers, on album pages and in what is playing. Back and
+  forward work as in a browser.
 - **Search as you type.** Every key press is answered in well under a
   millisecond, even with tens of thousands of songs.
 - **Filters and sorting.** By genre, sound quality and decade, and by kind
@@ -80,7 +83,11 @@ path and add its desktop entry and icons:
 install -Dm755 target/release/wax ~/.local/bin/wax
 install -Dm644 packaging/linux/wax.desktop ~/.local/share/applications/wax.desktop
 cp -r packaging/linux/icons ~/.local/share/
+# Some desktops (COSMIC) only look in icon folders that carry the theme's index
+cp -n /usr/share/icons/hicolor/index.theme ~/.local/share/icons/hicolor/
 ```
+
+The icon shows from your next login, or at once on most desktops.
 
 ## Keys
 
@@ -88,8 +95,10 @@ cp -r packaging/linux/icons ~/.local/share/
 | --- | --- |
 | `1` `2` `3` | Albums, Artists, Songs |
 | arrows, or `h` `j` `k` `l` | move |
-| `Enter` | open the album, play the song |
-| `Esc` | close the album, then clear the search |
+| `Enter` | open the album or artist, play the song |
+| `Backspace` `Alt-←` | back; or the arrows above the content, or the mouse's back button |
+| `Alt-→` | forward |
+| `Esc` | leave the album or artist, then clear the search |
 | `/` | search as you type; Enter acts on the top hit |
 | `Tab` | switch between the sidebar and the content |
 | `g` `G` | top, bottom |

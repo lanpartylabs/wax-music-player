@@ -18,10 +18,8 @@ const DRAG_AFTER: f32 = 6.0;
 pub(super) enum Narrow {
     /// A row of a song table.
     Table(usize),
-    /// A line of the album opened in the album grid.
-    Albums(usize),
-    /// A line of the album opened in the artist pane.
-    Artist(usize),
+    /// A line of an album's page.
+    Album(usize),
 }
 
 /// Songs taken up by a press.
@@ -38,27 +36,6 @@ impl Carry {
     }
 }
 
-impl Browser {
-    /// The songs under `pos`, as a drag would take them: the picked tracks when it is one of them, else the track; on
-    /// a cover, the album's.
-    fn songs_under(&self, albums: &[u32], lib: &Library, area: Rect, pos: Pos2, tile: f32) -> Vec<u32> {
-        match &self.detail {
-            Some(detail) => {
-                let row = detail.list.hit(detail_rects(area).rows, TRACK_ROW, pos, detail.lines.len());
-                match row.and_then(|row| detail.track(row)) {
-                    Some(id) if detail.picked.contains(&id) => detail.chosen(),
-                    Some(id) => vec![id],
-                    None => Vec::new(),
-                }
-            }
-            None => match Cells::new(area, tile).hit(pos, self.grid.scroll, albums.len()) {
-                Some(index) => Detail::open(lib, albums[index], self.state).tracks,
-                None => Vec::new(),
-            },
-        }
-    }
-}
-
 impl App {
     /// After a press in the content: what is under it is taken up, ready to be dragged.
     pub(super) fn take_up(&mut self, pos: Pos2, l: &Layout, narrow: Option<Narrow>) {
@@ -68,6 +45,8 @@ impl App {
         self.carry = (!tracks.is_empty() || narrow.is_some()).then_some(Carry { start: pos, tracks, moving: false, narrow });
     }
 
+    /// The songs under `pos`, as a drag would take them: the picked songs when it is on one of them, else the song;
+    /// on a cover, the album's songs; on an artist, theirs.
     fn songs_under(&self, pos: Pos2, l: &Layout) -> Vec<u32> {
         let tile = self.settings.cover;
         match self.form() {
@@ -76,15 +55,24 @@ impl App {
                 Some(row) => vec![self.result.rows[row]],
                 None => Vec::new(),
             },
-            Form::Grid => self.albums_browser.songs_under(&self.albums, &self.lib, l.main, pos, tile),
-            Form::Artists => {
-                let pane = artists_rects(l.main).1;
-                if pane.contains(pos) {
-                    self.artist_browser.songs_under(&self.artist_albums, &self.lib, pane_rects(pane).1, pos, tile)
-                } else {
-                    Vec::new()
+            Form::Grid => match Cells::new(l.main, tile).hit(pos, self.albums_grid.scroll, self.albums.len()) {
+                Some(index) => self.held_tracks(self.albums[index]),
+                None => Vec::new(),
+            },
+            Form::Album => {
+                let Some(album) = &self.album else { return Vec::new() };
+                let row = album.list.hit(detail_rects(l.main).rows, TRACK_ROW, pos, album.lines.len());
+                match row.and_then(|row| album.track(row)) {
+                    Some(id) if album.picked.contains(&id) => album.chosen(),
+                    Some(id) => vec![id],
+                    None => Vec::new(),
                 }
             }
+            Form::Artist => self.artist_page_songs_at(pos, l.main),
+            Form::Artists => match self.artist_list.hit(artists::index_rows(l.main), ARTIST_ROW, pos, self.artist_rows.len()) {
+                Some(row) => self.songs_of_artist(row),
+                None => Vec::new(),
+            },
             Form::Settings => Vec::new(),
         }
     }
@@ -113,8 +101,7 @@ impl App {
                     self.picked.clear();
                     self.anchor = row;
                 }
-                Narrow::Albums(row) => self.albums_browser.detail.iter_mut().for_each(|detail| detail.pick_only(row)),
-                Narrow::Artist(row) => self.artist_browser.detail.iter_mut().for_each(|detail| detail.pick_only(row)),
+                Narrow::Album(row) => self.album.iter_mut().for_each(|album| album.pick_only(row)),
             }
         }
     }

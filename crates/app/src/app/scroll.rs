@@ -15,12 +15,11 @@ const MIN_THUMB: f32 = 24.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Target {
     AlbumGrid,
-    /// The track list of the album opened from the album grid.
+    /// The track list of an album's page.
     AlbumTracks,
     ArtistList,
-    /// The artist's albums.
-    ArtistGrid,
-    ArtistTracks,
+    /// An artist's page.
+    ArtistPage,
     Songs,
 }
 
@@ -85,19 +84,21 @@ impl App {
         let mut bars = Vec::new();
         let mut add = |target, area, measure| bars.extend(Bar::new(area, measure).map(|bar| (target, bar)));
         match self.form() {
-            Form::Grid => match &self.albums_browser.detail {
-                Some(detail) => add(Target::AlbumTracks, detail_rects(l.main).rows, of_list(&detail.list, detail.lines.len())),
-                None => add(Target::AlbumGrid, l.main, of_grid(&self.albums_browser.grid, l.main, tile, self.albums.len())),
-            },
+            Form::Grid => add(Target::AlbumGrid, l.main, of_grid(&self.albums_grid, l.main, tile, self.albums.len())),
+            Form::Album => {
+                if let Some(album) = &self.album {
+                    add(Target::AlbumTracks, detail_rects(l.main).rows, of_list(&album.list, album.lines.len()));
+                }
+            }
             Form::Artists => {
-                let (list, pane) = artists_rects(l.main);
-                add(Target::ArtistList, list, of_list(&self.artist_list, self.result.artists.len()));
-                if self.result.artists.get(self.artist_list.cursor).is_some() {
-                    let body = pane_rects(pane).1;
-                    match &self.artist_browser.detail {
-                        Some(detail) => add(Target::ArtistTracks, detail_rects(body).rows, of_list(&detail.list, detail.lines.len())),
-                        None => add(Target::ArtistGrid, body, of_grid(&self.artist_browser.grid, body, tile, self.artist_albums.len())),
-                    }
+                // The rows are inset; their bar is at the window's edge.
+                let rows = artists::index_rows(l.main);
+                add(Target::ArtistList, Rect::from_min_max(pos2(l.main.left(), rows.top()), l.main.max), of_list(&self.artist_list, self.artist_rows.len()));
+            }
+            Form::Artist => {
+                if let Some(page) = &self.artist {
+                    let content = page.shelves(l.main, tile).content_height().max(1.0);
+                    add(Target::ArtistPage, l.main, (page.view.scroll / content, l.main.height() / content, content));
                 }
             }
             Form::Table => add(Target::Songs, songs_rects(l.main).1, of_list(&self.songs, self.result.rows.len())),
@@ -137,10 +138,9 @@ impl App {
         let offset = bar.offset_at(y);
         let row = offset.round() as usize;
         match target {
-            Target::AlbumGrid => self.albums_browser.grid.scroll = offset,
-            Target::ArtistGrid => self.artist_browser.grid.scroll = offset,
-            Target::AlbumTracks => self.albums_browser.detail.iter_mut().for_each(|detail| detail.list.top = row),
-            Target::ArtistTracks => self.artist_browser.detail.iter_mut().for_each(|detail| detail.list.top = row),
+            Target::AlbumGrid => self.albums_grid.scroll = offset,
+            Target::AlbumTracks => self.album.iter_mut().for_each(|album| album.list.top = row),
+            Target::ArtistPage => self.artist.iter_mut().for_each(|page| page.view.scroll = offset),
             Target::ArtistList => self.artist_list.top = row,
             Target::Songs => self.songs.top = row,
         }

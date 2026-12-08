@@ -122,9 +122,14 @@ fn menu_rows(frame: Rect) -> Rect {
 }
 
 impl App {
-    /// Whether the bar is on screen: over an album grid, asked for, or holding a filter.
+    /// Whether the bar is on screen: over an album grid; over a list when asked for or holding a filter; never on an
+    /// album's or artist's page, which show all of theirs.
     pub(super) fn filters_shown(&self) -> bool {
-        self.form() == Form::Grid || (self.form() != Form::Settings && (self.filter_bar || self.filters != Filters::default()))
+        match self.form() {
+            Form::Grid => true,
+            Form::Table | Form::Artists => self.filter_bar || self.filters != Filters::default(),
+            Form::Album | Form::Artist | Form::Settings => false,
+        }
     }
 
     /// The chips on the bar, left to right: the filters, and over an album grid its order.
@@ -158,7 +163,7 @@ impl App {
 
     /// `f`: brings the bar up and takes the keyboard to it, or hands the keyboard back.
     pub(super) fn filter_pressed(&mut self) {
-        if self.form() == Form::Settings {
+        if matches!(self.form(), Form::Settings | Form::Album | Form::Artist) {
             return;
         }
         if self.focus == Focus::Filters {

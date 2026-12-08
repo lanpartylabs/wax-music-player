@@ -4,8 +4,10 @@
 //! press is a plain state change followed by one sub-millisecond query.
 
 mod actions;
+mod artists;
 mod carry;
 mod filters;
+mod nav;
 mod paint;
 mod queue;
 mod scanning;
@@ -34,7 +36,9 @@ use crate::shuffle::{Dice, Rounds};
 use crate::theme::{self, Fonts};
 
 use self::actions::Actions;
+use self::artists::{ARTIST_ROW, ArtistPage, ArtistRow};
 use self::filters::{Filters, Menu};
+use self::nav::{Links, Place, Trail};
 pub use self::scanning::{data_dir, folder_index};
 pub use self::settings::Settings;
 
@@ -42,10 +46,6 @@ const BAR_HEIGHT: f32 = 60.0;
 const STATUS_HEIGHT: f32 = 26.0;
 const SIDEBAR_WIDTH: f32 = 180.0;
 const SIDEBAR_ROW: f32 = 30.0;
-const ARTIST_LIST_WIDTH: f32 = 240.0;
-const ARTIST_ROW: f32 = 28.0;
-/// Height of the artist name block above an artist's albums.
-const ARTIST_HEADER: f32 = 74.0;
 const SONG_HEAD: f32 = 28.0;
 const SONG_ROW: f32 = 26.0;
 /// Rows of an opened album's track list.
@@ -58,7 +58,7 @@ const WHEEL_LINE: f32 = 60.0;
 const SORT_CYCLE: [Column; 8] =
     [Column::Artist, Column::Title, Column::Album, Column::Genre, Column::Year, Column::Time, Column::Added, Column::Quality];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
     Albums,
     Artists,
@@ -75,13 +75,19 @@ enum Section {
     Settings,
 }
 
-/// How a section lays out what it shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// How the place on screen lays out what it shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Form {
+    /// A grid of albums.
     Grid,
+    /// The list of artists.
     Artists,
     Table,
     Settings,
+    /// An album's page.
+    Album,
+    /// An artist's page.
+    Artist,
 }
 
 /// The states of unfinished files the developer view knows, in the order it
@@ -223,6 +229,8 @@ struct AlbumInfo {
     ms: u64,
     /// Position in the display order: by artist, then year, then title.
     rank: u32,
+    /// One of its tracks, held or not: what the album is found by when the index is read anew.
+    first: u32,
 }
 
 /// An opened album: its tracks in disc and track order.
@@ -244,23 +252,6 @@ enum Line {
     Track(u32),
     /// The heading over a disc: its name, or "Disc 2".
     Disc(String),
-}
-
-/// A grid of albums in which one album can be opened.
-#[derive(Default)]
-struct Browser {
-    grid: Grid,
-    detail: Option<Detail>,
-    /// The state its albums were picked by, if they were.
-    state: Option<u32>,
-}
-
-/// What a key press inside a [`Browser`] asks the app to do.
-enum Outcome {
-    None,
-    Play(u32),
-    /// Left was pressed at the left edge.
-    Leave,
 }
 
 struct ColumnSpec {
@@ -287,7 +278,11 @@ struct Layout {
     /// The now-playing display; zero-sized when the window is too narrow.
     display: Rect,
     search: Rect,
-    /// The filter bar, across the top of the content; zero-sized when it is not shown.
+    /// Across the top of the content: the back and forward buttons, then the filters.
+    toolbar: Rect,
+    back: Rect,
+    forward: Rect,
+    /// The filters' part of the toolbar; zero-sized when they are not shown.
     filters: Rect,
     /// One per section of the sidebar, in the order of [`App::sections`].
     items: Vec<Rect>,
@@ -302,7 +297,9 @@ impl Layout {
         let (top, bottom) = (bar.bottom() + 1.0, status.top() - 1.0);
         let sidebar = Rect::from_min_max(pos2(screen.left(), top), pos2(screen.left() + SIDEBAR_WIDTH, bottom));
         let content = Rect::from_min_max(pos2(sidebar.right() + 1.0, top), pos2(screen.right(), bottom));
-        let (filters, main) = if filter_bar { content.split_top_bottom_at_y(content.top() + filters::BAR) } else { (Rect::ZERO, content) };
+        let (toolbar, main) = content.split_top_bottom_at_y(content.top() + filters::BAR);
+        let (back, forward) = App::nav_buttons(toolbar);
+        let filters = if filter_bar { Rect::from_min_max(pos2(toolbar.left() + nav::BUTTONS, toolbar.top()), toolbar.max) } else { Rect::ZERO };
 
         let mid = bar.center().y;
         let play = Rect::from_center_size(pos2(screen.left() + 128.0, mid), vec2(36.0, 36.0));
@@ -345,22 +342,8 @@ impl Layout {
             items.push(item(at));
             at += SIDEBAR_ROW;
         }
-        Layout { bar, sidebar, main, status, shuffle, play, previous, next, volume, display, search, filters, items, headings }
+        Layout { bar, sidebar, main, status, shuffle, play, previous, next, volume, display, search, toolbar, back, forward, filters, items, headings }
     }
-}
-
-/// The artist list and, to its right, the pane with that artist's albums.
-fn artists_rects(main: Rect) -> (Rect, Rect) {
-    let split = main.left() + ARTIST_LIST_WIDTH.min(main.width() / 2.0);
-    (
-        Rect::from_min_max(pos2(main.left(), main.top() + 6.0), pos2(split, main.bottom())),
-        Rect::from_min_max(pos2(split + 1.0, main.top()), main.max),
-    )
-}
-
-/// The artist pane split into its name header and the albums below.
-fn pane_rects(pane: Rect) -> (Rect, Rect) {
-    pane.split_top_bottom_at_y(pane.top() + ARTIST_HEADER)
 }
 
 /// The song table split into its column header and rows.
@@ -414,7 +397,6 @@ fn song_columns(area: Rect, why: bool) -> Vec<ColumnSpec> {
 }
 
 struct DetailRects {
-    back: Rect,
     cover: Rect,
     /// Album title, artist and summary line.
     heading: Rect,
@@ -423,12 +405,27 @@ struct DetailRects {
 
 fn detail_rects(area: Rect) -> DetailRects {
     const PAD: f32 = 28.0;
-    let back = Rect::from_min_size(pos2(area.left() + PAD, area.top() + 14.0), vec2(220.0, 24.0));
-    let cover = Rect::from_min_size(pos2(area.left() + PAD, back.bottom() + 12.0), vec2(DETAIL_COVER, DETAIL_COVER));
+    let cover = Rect::from_min_size(pos2(area.left() + PAD, area.top() + 24.0), vec2(DETAIL_COVER, DETAIL_COVER));
     let (left, right) = (cover.right() + PAD, (area.right() - PAD).max(cover.right() + PAD));
     let heading = Rect::from_min_max(pos2(left, cover.top()), pos2(right, cover.top() + 84.0));
     let rows = Rect::from_min_max(pos2(left, heading.bottom() + 6.0), pos2(right, area.bottom()));
-    DetailRects { back, cover, heading, rows }
+    DetailRects { cover, heading, rows }
+}
+
+/// The tracks of an album in disc and track order; with `state`, only those in that state.
+fn album_tracks(lib: &Library, album: u32, state: Option<u32>) -> Vec<u32> {
+    // Sorting by album is constant here, which leaves disc and track order.
+    lib.view(&Query { album: Some(album), state, ..Query::default() }, Column::Album, false).rows
+}
+
+/// "Single" or "EP" for an album that is one; None for anything else.
+fn small_release<'a>(lib: &'a Library, info: &AlbumInfo) -> Option<&'a str> {
+    lib.kinds.get(info.kind as usize).map(String::as_str).filter(|kind| matches!(*kind, "Single" | "EP"))
+}
+
+fn artist_name(lib: &Library, id: u32) -> &str {
+    let name = &lib.artists[id as usize];
+    if name.is_empty() { "Unknown Artist" } else { name }
 }
 
 fn row_rect(area: Rect, slot: usize, height: f32) -> Rect {
@@ -444,9 +441,7 @@ fn rows_in(area: Rect, height: f32) -> usize {
 impl Detail {
     /// `state` keeps to the tracks in that state where the grid shows only those.
     fn open(lib: &Library, album: u32, state: Option<u32>) -> Self {
-        // Sorting by album is constant here, which leaves disc and track order.
-        let view = lib.view(&Query { album: Some(album), state, ..Query::default() }, Column::Album, false);
-        let tracks = view.rows;
+        let tracks = album_tracks(lib, album, state);
         let discs = |t: &u32| lib.tracks[*t as usize].disc;
         let several = tracks.first().is_some_and(|first| tracks.iter().any(|t| discs(t) != discs(first)));
         let mut lines = Vec::with_capacity(tracks.len());
@@ -528,95 +523,6 @@ impl Detail {
     }
 }
 
-impl Browser {
-    fn key(&mut self, albums: &[u32], lib: &Library, key: Key, m: Modifiers, mv: Option<Move>) -> Outcome {
-        if let Some(detail) = &mut self.detail {
-            match (key, mv) {
-                (Key::Enter, _) => {
-                    return detail.track(detail.list.cursor).map_or(Outcome::None, Outcome::Play);
-                }
-                (Key::A, _) if m.command => detail.picked = detail.tracks.iter().copied().collect(),
-                (Key::Backspace, _) | (_, Some(Move::Left)) => self.detail = None,
-                // Shift with an arrow stretches the picked tracks from where the stretch began; a plain move lets them go.
-                (Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown, Some(mv)) if m.shift => {
-                    detail.go(mv);
-                    detail.pick_to(detail.list.cursor);
-                }
-                (_, Some(mv)) => {
-                    detail.go(mv);
-                    detail.pick_only(detail.list.cursor);
-                }
-                _ => {}
-            }
-            return Outcome::None;
-        }
-        match (key, mv) {
-            (Key::Enter, _) => self.open(albums, lib),
-            (_, Some(mv)) if self.grid.go(mv, albums.len()) => return Outcome::Leave,
-            _ => {}
-        }
-        Outcome::None
-    }
-
-    fn open(&mut self, albums: &[u32], lib: &Library) {
-        if let Some(&album) = albums.get(self.grid.cursor) {
-            self.detail = Some(Detail::open(lib, album, self.state));
-        }
-    }
-
-    /// `tile` is the smallest a cover may be drawn in the grid.
-    fn settle(&mut self, albums: usize, area: Rect, tile: f32) {
-        match &mut self.detail {
-            Some(detail) => detail.list.settle(detail.lines.len(), rows_in(detail_rects(area).rows, TRACK_ROW)),
-            None => self.grid.settle(&Cells::new(area, tile), albums),
-        }
-    }
-
-    fn wheel(&mut self, pixels: f32) {
-        match &mut self.detail {
-            Some(detail) => detail.list.scroll(-pixels / TRACK_ROW, detail.lines.len()),
-            None => self.grid.scroll_by(-pixels),
-        }
-    }
-
-    /// A press in the browser. On one of several picked tracks it returns that track's line: see [`Detail::click`].
-    fn press(&mut self, albums: &[u32], area: Rect, pos: Pos2, tile: f32, m: Modifiers) -> Option<usize> {
-        match &mut self.detail {
-            Some(detail) => {
-                let rects = detail_rects(area);
-                if rects.back.contains(pos) {
-                    self.detail = None;
-                } else if let Some(row) = detail.list.hit(rects.rows, TRACK_ROW, pos, detail.lines.len()) {
-                    return detail.click(row, m);
-                }
-            }
-            None => {
-                if let Some(index) = Cells::new(area, tile).hit(pos, self.grid.scroll, albums.len()) {
-                    self.grid.set(index, albums.len());
-                }
-            }
-        }
-        None
-    }
-
-    /// A double click opens the album under the pointer, or returns the
-    /// track to play when it lands on a track of the opened album.
-    fn double_click(&mut self, albums: &[u32], lib: &Library, area: Rect, pos: Pos2, tile: f32) -> Option<u32> {
-        match &self.detail {
-            Some(detail) => {
-                let row = detail.list.hit(detail_rects(area).rows, TRACK_ROW, pos, detail.lines.len())?;
-                detail.track(row)
-            }
-            None => {
-                if Cells::new(area, tile).hit(pos, self.grid.scroll, albums.len()).is_some() {
-                    self.open(albums, lib);
-                }
-                None
-            }
-        }
-    }
-}
-
 pub struct App {
     lib: Library,
     /// Indexed by album id.
@@ -651,7 +557,18 @@ pub struct App {
     /// The states of the unfinished part, as the sidebar lists them.
     rest: Vec<RestState>,
 
+    /// The section the sidebar shows as chosen: the one on screen, or the one an album or artist was opened over.
     section: Section,
+    /// What the window shows.
+    place: Place,
+    /// The way back and forward.
+    trail: Trail,
+    /// The links painted at the last frame.
+    links: Links,
+    /// A press on a link, and where: followed if the button comes up near there.
+    clicking: Option<(Place, Pos2)>,
+    /// When the window last went somewhere.
+    arrived: Instant,
     focus: Focus,
     filters: Filters,
     /// Whether the filter bar was asked for; it also shows while a filter is set.
@@ -668,14 +585,14 @@ pub struct App {
     result: View,
     /// Albums shown in the Albums grid, in display order.
     albums: Vec<u32>,
-    albums_browser: Browser,
-    /// Cursor into `result.artists`.
+    albums_grid: Grid,
+    /// The artists the Artists list shows, and its cursor.
+    artist_rows: Vec<ArtistRow>,
     artist_list: List,
-    /// Albums of the selected artist.
-    artist_albums: Vec<u32>,
-    artist_browser: Browser,
-    /// Whether the keyboard is in the artist's albums rather than the artist list.
-    artist_in_grid: bool,
+    /// The album page on screen.
+    album: Option<Detail>,
+    /// The artist page on screen.
+    artist: Option<ArtistPage>,
     songs: List,
     /// Songs of the table picked together, by track; empty when only the row under the cursor is meant.
     picked: HashSet<u32>,
@@ -770,6 +687,11 @@ impl App {
             rest_shown: false,
             rest: Vec::new(),
             section: Section::Albums,
+            place: Place::Section(Section::Albums),
+            trail: Trail::default(),
+            links: Links::default(),
+            clicking: None,
+            arrived: Instant::now(),
             focus: Focus::Main,
             filters: Filters::default(),
             filter_bar: false,
@@ -781,11 +703,11 @@ impl App {
             descending: false,
             result: View::default(),
             albums: Vec::new(),
-            albums_browser: Browser::default(),
+            albums_grid: Grid::default(),
+            artist_rows: Vec::new(),
             artist_list: List::default(),
-            artist_albums: Vec::new(),
-            artist_browser: Browser::default(),
-            artist_in_grid: false,
+            album: None,
+            artist: None,
             songs: List::default(),
             picked: HashSet::new(),
             anchor: 0,
@@ -903,6 +825,11 @@ impl App {
     }
 
     fn form(&self) -> Form {
+        match self.place {
+            Place::Album(_) => return Form::Album,
+            Place::Artist(_) => return Form::Artist,
+            Place::Section(_) => {}
+        }
         match self.section {
             Section::Albums => Form::Grid,
             Section::Artists => Form::Artists,
@@ -913,12 +840,17 @@ impl App {
         }
     }
 
-    /// Moves to a section, bringing the index it shows on screen. "New Playlist" makes one, goes there, and has it named.
+    /// Goes to a section. "New Playlist" makes one, goes there, and has it named.
     fn go(&mut self, section: Section) {
         if section == Section::NewPlaylist {
             self.new_playlist(&[]);
             return;
         }
+        self.open(Place::Section(section));
+    }
+
+    /// Makes `section` the one the sidebar shows, bringing the index it lists on screen.
+    fn switch_section(&mut self, section: Section) {
         if section == self.section {
             return;
         }
@@ -926,12 +858,7 @@ impl App {
         // A playlist lists its own songs; the other sections share one search.
         let listing = |section: Section| matches!(section, Section::Liked | Section::Playlist(_));
         let relist = crossing || listing(section) || listing(self.section);
-        self.actions = None;
         self.section = section;
-        self.menu = None;
-        if self.focus == Focus::Filters {
-            self.focus = Focus::Main;
-        }
         if crossing {
             self.show_rest(matches!(section, Section::Rest(_)));
         }
@@ -984,13 +911,6 @@ impl App {
         }
     }
 
-    /// Album ids by artist, then year: the order of one artist's albums.
-    fn in_order(&self, albums: impl Iterator<Item = u32>) -> Vec<u32> {
-        let mut ids: Vec<u32> = albums.collect();
-        ids.sort_unstable_by_key(|&id| self.info[id as usize].rank);
-        ids
-    }
-
     /// Album ids in the order the album grids are put in.
     fn in_grid_order(&self, albums: impl Iterator<Item = u32>) -> Vec<u32> {
         grid_order(&self.info, albums.collect(), self.settings.album_sort)
@@ -1001,7 +921,7 @@ impl App {
         self.settings.album_sort = order;
         self.settings.save();
         self.albums = self.in_grid_order(self.albums.iter().copied());
-        self.albums_browser.grid = Grid::default();
+        self.albums_grid = Grid::default();
         self.notice = Some((format!("Albums sorted: {}", order.label()), Instant::now()));
     }
 
@@ -1011,28 +931,14 @@ impl App {
         self.result = self.lib.view(&self.query(), self.sort, self.descending);
         self.keep_to_playlist();
         self.albums = self.in_grid_order(self.result.albums.iter().map(|f| f.id));
-        self.albums_browser = Browser { state: self.state(), ..Browser::default() };
+        self.albums_grid = Grid::default();
+        self.artist_rows = self.artist_rows();
         self.artist_list = List::default();
-        self.artist_in_grid = false;
         self.songs = List::default();
         self.picked.clear();
         self.anchor = 0;
         self.actions = None;
-        self.artist_changed();
         self.query_time = started.elapsed();
-    }
-
-    /// Loads the albums of the artist under the cursor.
-    fn artist_changed(&mut self) {
-        self.artist_browser = Browser::default();
-        self.artist_albums = match self.result.artists.get(self.artist_list.cursor) {
-            Some(artist) => {
-                let query = Query { artist: Some(artist.id), ..self.query() };
-                let view = self.lib.view(&query, Column::Album, false);
-                self.in_order(view.albums.iter().map(|f| f.id))
-            }
-            None => Vec::new(),
-        };
     }
 
     /// Changes the sort order of the song list, which starts again from the top. Songs picked stay picked.
@@ -1057,19 +963,20 @@ impl App {
         self.result.rows.iter().copied().filter(|id| self.picked.contains(id)).collect()
     }
 
-    /// Esc with songs picked lets go of them: those of the song table, or of the opened album. Returns whether any were.
+    /// Esc with songs picked lets go of them: those of the song table, or of the album page. Returns whether any were.
     fn let_go_of_picks(&mut self) -> bool {
-        let detail = match self.form() {
-            Form::Grid => self.albums_browser.detail.as_mut(),
-            Form::Artists => self.artist_browser.detail.as_mut(),
-            Form::Table | Form::Settings => None,
-        };
-        let had = !self.picked.is_empty() || detail.as_ref().is_some_and(|detail| !detail.picked.is_empty());
+        let had = !self.picked.is_empty() || self.album.as_ref().is_some_and(|album| !album.picked.is_empty());
         self.picked.clear();
-        if let Some(detail) = detail {
-            detail.picked.clear();
+        if let Some(album) = &mut self.album {
+            album.picked.clear();
         }
         had
+    }
+
+    /// The songs of an album the collection holds, in the order they play; of the unfinished part, those in the state
+    /// on screen.
+    fn held_tracks(&self, album: u32) -> Vec<u32> {
+        album_tracks(&self.lib, album, self.state()).into_iter().filter(|&id| !self.lib.tracks[id as usize].missing).collect()
     }
 
     /// Picks every row from the anchor to `row`.
@@ -1082,6 +989,7 @@ impl App {
     /// of the catalogue. Their files are not touched.
     fn drop_chosen(&mut self) {
         self.actions = None;
+        let mark = self.bookmark();
         let held = self.chosen().into_iter().map(|id| &self.lib.tracks[id as usize]).filter(|track| !track.missing);
         let paths: Vec<String> = held.map(|track| track.path.clone()).collect();
         if paths.is_empty() {
@@ -1099,7 +1007,7 @@ impl App {
         let here = self.playing_rest == self.rest_shown;
         let playing = self.playing.filter(|_| here).map(|id| self.lib.tracks[id as usize].path.clone());
         let carried = here.then(|| self.queue.carry(&self.lib));
-        let (section, cursor) = (self.label(self.section).to_owned(), self.songs.cursor);
+        let section = self.label(self.section).to_owned();
 
         let mut tracks = std::mem::take(&mut self.lib.tracks);
         tracks.retain(|track| !dropped.contains(track.path.as_str()));
@@ -1121,8 +1029,7 @@ impl App {
             }
         }
         self.search_changed();
-        self.songs.set(cursor, self.result.rows.len());
-        self.anchor = self.songs.cursor;
+        self.reopen(mark);
         let songs = if paths.len() == 1 { "1 song".to_owned() } else { format!("{} songs", paths.len()) };
         self.notice = Some((format!("{songs} dropped from the library"), Instant::now()));
     }
@@ -1156,26 +1063,34 @@ impl App {
         self.player.seek(to);
     }
 
+    /// Starts typing a search. A search looks through the library's sections: from an album's or an artist's page
+    /// it goes to the section they were opened over, and from the settings to the albums.
     fn start_search(&mut self) {
         self.searching = true;
         self.focus = Focus::Main;
-        if self.section == Section::Settings {
-            self.go(Section::Albums);
+        match (&self.place, self.section) {
+            (_, Section::Settings) => self.go(Section::Albums),
+            (Place::Album(_) | Place::Artist(_), section) => self.open(Place::Section(section)),
+            (Place::Section(_), _) => {}
         }
     }
 
-    /// Esc: closes an opened album, else clears the search.
-    fn back(&mut self) {
-        let browser = match self.form() {
-            Form::Grid => Some(&mut self.albums_browser),
-            Form::Artists => Some(&mut self.artist_browser),
-            Form::Table | Form::Settings => None,
-        };
-        if let Some(browser) = browser.filter(|b| b.detail.is_some()) {
-            browser.detail = None;
+    /// Esc: leaves an album's or an artist's page, else clears the search.
+    fn escape(&mut self) {
+        if !matches!(self.place, Place::Section(_)) {
+            self.leave_page();
         } else if !self.search.is_empty() {
             self.search.clear();
             self.search_changed();
+        }
+    }
+
+    /// Back from an album's or an artist's page: the way it came, or else to the section under it.
+    fn leave_page(&mut self) {
+        if self.trail.can_go_back() {
+            self.go_back();
+        } else {
+            self.open(Place::Section(self.section));
         }
     }
 
@@ -1213,6 +1128,9 @@ impl App {
                     self.search.extend(text.chars().filter(|c| !c.is_control()));
                     self.search_changed();
                 }
+                // The mouse's own back and forward buttons.
+                Event::PointerButton { button: PointerButton::Extra1, pressed: true, .. } => self.go_back(),
+                Event::PointerButton { button: PointerButton::Extra2, pressed: true, .. } => self.go_forward(),
                 Event::MouseWheel { unit, delta, .. } => {
                     let pixels = match unit {
                         MouseWheelUnit::Point => delta.y,
@@ -1238,7 +1156,7 @@ impl App {
             self.right_press(pos, l, ui.max_rect());
         }
         if let (true, Some(pos)) = (double_clicked, hover) {
-            if self.actions.is_none() && !self.on_scrollbar(pos, l) {
+            if self.actions.is_none() && !self.on_scrollbar(pos, l) && self.settled() {
                 self.double_click(pos, l);
             }
         }
@@ -1246,6 +1164,7 @@ impl App {
         self.volume_drag(latest, held, l.volume);
         self.scrollbar_drag(latest, held, l);
         self.carry_on(latest, held, l);
+        self.follow_click(latest, held);
     }
 
     fn key(&mut self, key: Key, m: Modifiers, ctx: &egui::Context, l: &Layout) {
@@ -1265,6 +1184,11 @@ impl App {
         } else {
             match key {
                 Key::Q if m.command => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Key::ArrowLeft if m.alt => self.go_back(),
+                Key::ArrowRight if m.alt => self.go_forward(),
+                Key::BrowserBack => self.go_back(),
+                // In the filter bar it sets the filter back to "All".
+                Key::Backspace if self.focus != Focus::Filters => self.go_back(),
                 Key::N if m.command => self.new_playlist(&[]),
                 Key::L if m.shift => self.like_meant(),
                 Key::P => self.open_actions_by_key(l),
@@ -1291,7 +1215,7 @@ impl App {
                 Key::Tab => self.focus = if self.focus == Focus::Main { Focus::Sidebar } else { Focus::Main },
                 Key::Escape if self.let_go_of_picks() => {}
                 Key::Escape if self.focus == Focus::Filters => self.leave_filters(),
-                Key::Escape => self.back(),
+                Key::Escape => self.escape(),
                 _ if self.focus == Focus::Sidebar => self.sidebar_key(key, m),
                 _ if self.focus == Focus::Filters => self.filter_key(key, Move::from_key(key, m)),
                 _ => self.main_key(key, m),
@@ -1308,8 +1232,8 @@ impl App {
             (Key::F2, _, Section::Playlist(id)) => self.start_renaming(id),
             (Key::Delete, _, Section::Playlist(id)) => self.delete_playlist_pressed(id),
             (Key::Enter, ..) | (_, Some(Move::Right), _) => self.focus = Focus::Main,
-            (_, Some(Move::Up), _) => self.go(sections[index.saturating_sub(1)]),
-            (_, Some(Move::Down), _) => self.go(sections[(index + 1).min(sections.len() - 1)]),
+            (_, Some(Move::Up), _) => self.step_to(sections[index.saturating_sub(1)]),
+            (_, Some(Move::Down), _) => self.step_to(sections[(index + 1).min(sections.len() - 1)]),
             _ => {}
         }
     }
@@ -1318,27 +1242,15 @@ impl App {
         let mv = Move::from_key(key, m);
         match self.form() {
             // `s` and `S` step through the orders of the grid, forward and back.
-            Form::Grid if key == Key::S && self.albums_browser.detail.is_none() => {
-                self.sort_albums(self.settings.album_sort.step(if m.shift { -1 } else { 1 }));
-            }
-            Form::Grid => match self.albums_browser.key(&self.albums, &self.lib, key, m, mv) {
-                Outcome::Play(track) => self.play(track),
-                Outcome::Leave => self.focus = Focus::Sidebar,
-                Outcome::None => {}
-            },
-            Form::Artists if self.artist_in_grid => {
-                match self.artist_browser.key(&self.artist_albums, &self.lib, key, m, mv) {
-                    Outcome::Play(track) => self.play(track),
-                    Outcome::Leave => self.artist_in_grid = false,
-                    Outcome::None => {}
-                }
-            }
-            Form::Artists => match (key, mv) {
-                (Key::Enter, _) | (_, Some(Move::Right)) => self.artist_in_grid = !self.artist_albums.is_empty(),
-                (_, Some(Move::Left)) => self.focus = Focus::Sidebar,
-                (_, Some(mv)) if self.artist_list.go(mv, self.result.artists.len()) => self.artist_changed(),
+            Form::Grid if key == Key::S => self.sort_albums(self.settings.album_sort.step(if m.shift { -1 } else { 1 })),
+            Form::Grid => match (key, mv) {
+                (Key::Enter, _) => self.open_album_at_cursor(),
+                (_, Some(mv)) if self.albums_grid.go(mv, self.albums.len()) => self.focus = Focus::Sidebar,
                 _ => {}
             },
+            Form::Album => self.album_page_key(key, m, mv),
+            Form::Artists => self.artist_index_key(key, mv),
+            Form::Artist => self.artist_page_key(key, mv),
             Form::Table => match (key, mv) {
                 (Key::Enter, _) => self.play_song_cursor(),
                 // A playlist keeps its own order.
@@ -1368,6 +1280,37 @@ impl App {
                 _ => {}
             },
             Form::Settings => self.settings_key(key, mv),
+        }
+    }
+
+    /// Opens the album under the grid's cursor.
+    fn open_album_at_cursor(&mut self) {
+        if let Some(&album) = self.albums.get(self.albums_grid.cursor) {
+            self.open(Place::Album(self.album_key(album)));
+        }
+    }
+
+    /// Keys on an album's page: Enter plays the track under the cursor; Left goes back.
+    fn album_page_key(&mut self, key: Key, m: Modifiers, mv: Option<Move>) {
+        let Some(album) = &mut self.album else { return };
+        match (key, mv) {
+            (Key::Enter, _) => {
+                if let Some(track) = album.track(album.list.cursor) {
+                    self.play(track);
+                }
+            }
+            (Key::A, _) if m.command => album.picked = album.tracks.iter().copied().collect(),
+            (_, Some(Move::Left)) => self.leave_page(),
+            // Shift with an arrow stretches the picked tracks from where the stretch began; a plain move lets them go.
+            (Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown, Some(mv)) if m.shift => {
+                album.go(mv);
+                album.pick_to(album.list.cursor);
+            }
+            (_, Some(mv)) => {
+                album.go(mv);
+                album.pick_only(album.list.cursor);
+            }
+            _ => {}
         }
     }
 
@@ -1419,11 +1362,18 @@ impl App {
             return;
         }
         match self.form() {
-            Form::Grid => self.albums_browser.wheel(pixels),
-            Form::Artists if artists_rects(l.main).0.contains(pos) => {
-                self.artist_list.scroll(-pixels / ARTIST_ROW, self.result.artists.len());
+            Form::Grid => self.albums_grid.scroll_by(-pixels),
+            Form::Album => {
+                if let Some(album) = &mut self.album {
+                    album.list.scroll(-pixels / TRACK_ROW, album.lines.len());
+                }
             }
-            Form::Artists => self.artist_browser.wheel(pixels),
+            Form::Artists => self.artist_list.scroll(-pixels / ARTIST_ROW, self.artist_rows.len()),
+            Form::Artist => {
+                if let Some(page) = &mut self.artist {
+                    page.view.scroll_by(-pixels);
+                }
+            }
             Form::Table => self.songs.scroll(-pixels / SONG_ROW, self.result.rows.len()),
             Form::Settings => {}
         }
@@ -1439,7 +1389,11 @@ impl App {
         if self.filters_press(pos, l.filters) {
             return;
         }
-        if l.play.contains(pos) {
+        if l.back.contains(pos) {
+            self.go_back();
+        } else if l.forward.contains(pos) {
+            self.go_forward();
+        } else if l.play.contains(pos) {
             self.toggle_pause();
         } else if l.shuffle.contains(pos) {
             self.step_shuffle(1);
@@ -1453,6 +1407,9 @@ impl App {
             self.like_playing();
         } else if l.display.contains(pos) && pos.y > l.display.bottom() - 12.0 {
             self.seek_to_share(((pos.x - paint::progress_line(l.display).left()) / paint::progress_line(l.display).width()).clamp(0.0, 1.0));
+        } else if l.display.contains(pos) {
+            // The song's title, artist and album lead to their pages.
+            self.press_link(pos);
         } else if l.sidebar.contains(pos) {
             if let Some(index) = l.items.iter().position(|item| item.contains(pos)) {
                 self.go(self.sections()[index]);
@@ -1462,6 +1419,10 @@ impl App {
             self.focus = Focus::Main;
             if !self.scrollbar_press(pos, l) && !self.heart_press(pos, l) {
                 let narrow = self.press_main(pos, l, m);
+                // A name drawn as a link leads to its page, whatever the press does besides.
+                if let Some(place) = self.links.at(pos) {
+                    self.clicking = Some((place, pos));
+                }
                 self.take_up(pos, l, narrow);
             }
         }
@@ -1472,20 +1433,20 @@ impl App {
     fn press_main(&mut self, pos: Pos2, l: &Layout, m: Modifiers) -> Option<carry::Narrow> {
         let tile = self.settings.cover;
         match self.form() {
-            Form::Grid => return self.albums_browser.press(&self.albums, l.main, pos, tile, m).map(carry::Narrow::Albums),
-            Form::Artists => {
-                let (list, pane) = artists_rects(l.main);
-                let artists = self.result.artists.len();
-                if let Some(row) = self.artist_list.hit(list, ARTIST_ROW, pos, artists) {
-                    self.artist_in_grid = false;
-                    if self.artist_list.set(row, artists) {
-                        self.artist_changed();
-                    }
-                } else if pane.contains(pos) {
-                    self.artist_in_grid = !self.artist_albums.is_empty();
-                    return self.artist_browser.press(&self.artist_albums, pane_rects(pane).1, pos, tile, m).map(carry::Narrow::Artist);
+            // A press on an album chooses it; letting go there, without a drag, opens it.
+            Form::Grid => {
+                if let Some(index) = Cells::new(l.main, tile).hit(pos, self.albums_grid.scroll, self.albums.len()) {
+                    self.albums_grid.set(index, self.albums.len());
+                    self.clicking = Some((Place::Album(self.album_key(self.albums[index])), pos));
                 }
             }
+            Form::Album => {
+                let album = self.album.as_mut()?;
+                let row = album.list.hit(detail_rects(l.main).rows, TRACK_ROW, pos, album.lines.len())?;
+                return album.click(row, m).map(carry::Narrow::Album);
+            }
+            Form::Artists => self.artist_index_press(pos, l.main),
+            Form::Artist => self.artist_page_press(pos, l.main),
             Form::Table => {
                 let (head, rows) = songs_rects(l.main);
                 if head.contains(pos) {
@@ -1528,35 +1489,41 @@ impl App {
             }
             return;
         }
-        let tile = self.settings.cover;
         let track = match self.form() {
-            Form::Grid => self.albums_browser.double_click(&self.albums, &self.lib, l.main, pos, tile),
-            Form::Artists => {
-                let body = pane_rects(artists_rects(l.main).1).1;
-                self.artist_browser.double_click(&self.artist_albums, &self.lib, body, pos, tile)
-            }
-            Form::Settings => None,
+            Form::Album => self.album.as_ref().and_then(|album| {
+                let row = album.list.hit(detail_rects(l.main).rows, TRACK_ROW, pos, album.lines.len())?;
+                album.track(row)
+            }),
             Form::Table => {
                 let rows = songs_rects(l.main).1;
                 self.songs.hit(rows, SONG_ROW, pos, self.result.rows.len()).map(|row| self.result.rows[row])
             }
+            Form::Grid | Form::Artists | Form::Artist | Form::Settings => None,
         };
         if let Some(track) = track {
             self.play(track);
         }
     }
 
-    /// Fits every list of the current section to the window; runs after
+    /// Fits every list of the place on screen to the window; runs after
     /// input so a moved cursor is scrolled into view in the same frame.
     fn settle(&mut self, l: &Layout) {
         self.settle_menu();
         let tile = self.settings.cover;
         match self.form() {
-            Form::Grid => self.albums_browser.settle(self.albums.len(), l.main, tile),
-            Form::Artists => {
-                let (list, pane) = artists_rects(l.main);
-                self.artist_list.settle(self.result.artists.len(), rows_in(list, ARTIST_ROW));
-                self.artist_browser.settle(self.artist_albums.len(), pane_rects(pane).1, tile);
+            Form::Grid => self.albums_grid.settle(&Cells::new(l.main, tile), self.albums.len()),
+            Form::Album => {
+                if let Some(album) = &mut self.album {
+                    album.list.settle(album.lines.len(), rows_in(detail_rects(l.main).rows, TRACK_ROW));
+                }
+            }
+            Form::Artists => self.artist_list.settle(self.artist_rows.len(), rows_in(artists::index_rows(l.main), ARTIST_ROW)),
+            Form::Artist => {
+                if let Some(page) = &mut self.artist {
+                    page.area = l.main;
+                    let shelves = page.shelves(l.main, tile);
+                    page.view.settle(&shelves);
+                }
             }
             Form::Settings => {}
             Form::Table => {
@@ -1591,11 +1558,12 @@ fn rest_states(lib: &Library) -> Vec<RestState> {
 /// track of its release, each confirmed: none listed as missing, none dropped since, none placed by its name or length
 /// alone, none still unfinished.
 fn album_info(lib: &Library, ready: bool) -> Vec<AlbumInfo> {
-    let mut info = vec![AlbumInfo::default(); lib.albums.len()];
+    let mut info = vec![AlbumInfo { first: u32::MAX, ..AlbumInfo::default() }; lib.albums.len()];
     let mut whole = vec![(0u32, ready); lib.albums.len()]; // per album: the release's track count, and whether every track is finished
     let mut qualities = vec![Vec::new(); lib.albums.len()];
     for (i, track) in lib.tracks.iter().enumerate() {
         let album = &mut info[lib.album_of[i] as usize];
+        album.first = album.first.min(i as u32);
         let (count, finished) = &mut whole[lib.album_of[i] as usize];
         *count = (*count).max(track.track_total);
         *finished &= track.state.is_empty() && !track.unconfirmed;
@@ -1672,6 +1640,8 @@ impl eframe::App for App {
         paint::all(self, ui.painter(), &layout, screen);
         if self.carry.as_ref().is_some_and(carry::Carry::moving) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if self.over_link() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         self.art.end_frame();
         if let Some(other) = &mut self.shelved {

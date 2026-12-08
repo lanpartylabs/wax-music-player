@@ -4,34 +4,35 @@
 use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use wax_core::Library;
 
+use super::nav::{self, Place};
 use super::*;
 use crate::draw;
 use crate::format::{bytes, clock, count, quality, span};
 
-/// Whose albums a browser shows. It decides the second line under each
-/// cover and where the back link of an opened album leads.
+/// What the line under a cover says.
 #[derive(Clone, Copy)]
-enum Scope<'a> {
-    /// Every album of a section: tiles name the artist. Carries the section's name.
-    Library(&'a str),
-    /// One artist's albums: tiles show the year instead.
-    Artist(&'a str),
+pub(super) enum Under {
+    /// Whose album it is, as a link to them: in a grid of everyone's albums.
+    Artist,
+    /// The year it came out: among one artist's records.
+    Year,
 }
 
-/// The parts of the app that painting an album grid or an opened album needs.
-struct Shelf<'a> {
-    lib: &'a Library,
-    info: &'a [AlbumInfo],
-    art: &'a mut Art,
-    fonts: &'a Fonts,
-    playing: Option<u32>,
-    /// The smallest a cover is drawn in a grid.
-    tile: f32,
+/// The parts of the app that painting an album grid or an album's page needs.
+pub(super) struct Shelf<'a> {
+    pub lib: &'a Library,
+    pub info: &'a [AlbumInfo],
+    pub art: &'a mut Art,
+    pub fonts: &'a Fonts,
+    pub playing: Option<u32>,
+    /// The smallest a cover is drawn in a grid; on a page of groups, the size it is drawn at.
+    pub tile: f32,
     /// Per track: whether it is liked. Empty where songs cannot be liked, and no hearts are drawn.
-    liked: &'a [bool],
-    pointer: Option<Pos2>,
+    pub liked: &'a [bool],
+    pub pointer: Option<Pos2>,
     /// What an empty grid says.
-    empty: &'a str,
+    pub empty: &'a str,
+    pub links: &'a nav::Links,
 }
 
 /// The verified badge across, beside an album's name in a grid and on its page, and the space before it.
@@ -42,8 +43,10 @@ const BADGE_GAP: f32 = 6.0;
 const HELP: &[(&str, &str)] = &[
     ("1  2  3", "Albums, Artists, Songs"),
     ("← ↓ ↑ →   h j k l", "move"),
-    ("Enter", "open the album, play the song"),
-    ("Esc", "close the album, then clear the search"),
+    ("Enter", "open the album or artist, play the song"),
+    ("Backspace   Alt-←", "back"),
+    ("Alt-→", "forward"),
+    ("Esc", "leave the album or artist, then clear the search"),
     ("/", "search as you type; Enter acts on the top hit"),
     ("Tab", "switch between sidebar and content"),
     ("g  G", "top, bottom"),
@@ -69,20 +72,32 @@ const HELP: &[(&str, &str)] = &[
 
 pub(super) fn all(app: &mut App, p: &Painter, l: &Layout, screen: Rect) {
     p.rect_filled(screen, 0.0, theme::BG);
+    app.links.clear();
+    let focused = app.focus == Focus::Main;
     match app.form() {
         Form::Grid => {
-            let focused = app.focus == Focus::Main;
-            let (name, playing, empty) = (app.label(app.section).to_owned(), app.playing_here(), app.empty_words("No albums"));
-            let App { lib, info, art, fonts, albums, albums_browser, settings, liked, pointer, rest_shown, .. } = app;
+            let (playing, empty) = (app.playing_here(), app.empty_words("No albums"));
+            let App { lib, info, art, fonts, albums, albums_grid, settings, liked, pointer, rest_shown, links, .. } = app;
             let liked: &[bool] = if *rest_shown { &[] } else { liked };
-            let mut shelf = Shelf { lib, info, art, fonts, playing, tile: settings.cover, liked, pointer: *pointer, empty };
-            browser(p, l.main, albums_browser, albums, &mut shelf, focused, Scope::Library(&name));
+            let mut shelf = Shelf { lib, info, art, fonts, playing, tile: settings.cover, liked, pointer: *pointer, empty, links };
+            album_grid(&p.with_clip_rect(l.main), l.main, albums_grid, albums, &mut shelf, focused);
         }
-        Form::Artists => artists(app, p, l),
+        Form::Album => {
+            let playing = app.playing_here();
+            let App { lib, info, art, fonts, album, settings, liked, pointer, rest_shown, links, .. } = app;
+            let liked: &[bool] = if *rest_shown { &[] } else { liked };
+            let mut shelf = Shelf { lib, info, art, fonts, playing, tile: settings.cover, liked, pointer: *pointer, empty: "", links };
+            if let Some(album) = album {
+                album_detail(&p.with_clip_rect(l.main), l.main, album, &mut shelf, focused);
+            }
+        }
+        Form::Artists => artists::paint_index(app, p, l.main),
+        Form::Artist => artists::paint_page(app, p, l.main),
         Form::Table => songs(app, p, l),
         Form::Settings => settings::paint(app, p, l),
     }
     scroll::paint(app, &p.with_clip_rect(l.main), l);
+    nav::paint_toolbar(app, p, l.toolbar);
     if l.filters.height() > 0.0 {
         filters::paint(app, p, l.filters);
     }
@@ -126,8 +141,14 @@ fn top_bar(app: &mut App, p: &Painter, l: &Layout) {
         let display = l.display;
         p.rect_filled(display, 6.0, theme::WELL);
         p.rect_stroke(display, 6.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-        // The track playing may belong to the index that is not on screen.
+        // The track playing may belong to the index that is not on screen. Its title, artist and album lead to the
+        // album's page and the artist's when it is of the index on screen.
         let here = app.playing_rest == app.rest_shown;
+        let id = app.playing.unwrap_or_default();
+        let (to_album, to_artist) = match app.playing {
+            Some(_) if here => (Some(app.album_of(id)), Some(app.artist_of(id))),
+            _ => (None, None),
+        };
         let (lib, art) = match &mut app.shelved {
             Some(other) if !here => (&other.lib, &mut other.art),
             _ => (&app.lib, &mut app.art),
@@ -145,16 +166,48 @@ fn top_bar(app: &mut App, p: &Painter, l: &Layout) {
                     Some(player::State::Fetching(got, of)) if *of > 0 => (format!("Fetching  {}%", got * 100 / of), theme::MUTED),
                     Some(player::State::Fetching(..)) => ("Fetching".to_owned(), theme::MUTED),
                     Some(player::State::Failed(why)) => (why.clone(), theme::WARN),
-                    _ => match (track.artist.is_empty(), track.album.is_empty()) {
-                        (false, false) => (format!("{} — {}", track.artist, track.album), theme::MUTED),
-                        _ => (format!("{}{}", track.artist, track.album), theme::MUTED),
-                    },
+                    _ => (String::new(), theme::MUTED),
                 };
                 let position = status.map_or(0, |status| status.position.as_millis() as u32);
                 let times = format!("{} / {}", if position < 1000 { "0:00".to_owned() } else { clock(position) }, clock(track.dur_ms));
                 let timed = draw::text(p, pos2(display.right() - 12.0, display.top() + 7.0), Align2::RIGHT_TOP, 96.0, &times, &app.fonts.small, theme::FAINT);
-                draw::text(p, pos2(center, display.top() + 6.0), Align2::CENTER_TOP, width - 2.0 * timed, &track.title, &app.fonts.strong, theme::TEXT);
-                draw::text(p, pos2(center, display.top() + 24.0), Align2::CENTER_TOP, width - 64.0, &under, &app.fonts.small, ink);
+                let p_display = p.with_clip_rect(display);
+                let title_room = width - 2.0 * timed;
+                match &to_album {
+                    Some(place) => {
+                        let used = draw::width(p, &track.title, &app.fonts.strong).min(title_room);
+                        nav::link(&p_display, &app.links, app.pointer, pos2(center - used / 2.0, display.top() + 6.0), Align2::LEFT_TOP, title_room, &track.title, &app.fonts.strong, theme::TEXT, place.clone());
+                    }
+                    None => {
+                        draw::text(p, pos2(center, display.top() + 6.0), Align2::CENTER_TOP, title_room, &track.title, &app.fonts.strong, theme::TEXT);
+                    }
+                }
+                let room = width - 64.0;
+                if !under.is_empty() {
+                    draw::text(p, pos2(center, display.top() + 24.0), Align2::CENTER_TOP, room, &under, &app.fonts.small, ink);
+                } else {
+                    // "Artist — Album", each a link where it leads somewhere.
+                    let small = &app.fonts.small;
+                    let parts: Vec<(&str, Option<Place>)> = [(track.artist.as_str(), to_artist), (track.album.as_str(), to_album)]
+                        .into_iter()
+                        .filter(|(text, _)| !text.is_empty())
+                        .collect();
+                    let dash = "  —  ";
+                    let widths: Vec<f32> = parts.iter().map(|(text, _)| draw::width(p, text, small)).collect();
+                    let whole = widths.iter().sum::<f32>() + if parts.len() > 1 { draw::width(p, dash, small) } else { 0.0 };
+                    let share = if whole > room { room / whole } else { 1.0 };
+                    let mut x = center - whole.min(room) / 2.0;
+                    for (i, ((text, place), width)) in parts.into_iter().zip(widths).enumerate() {
+                        if i > 0 {
+                            x += draw::text(p, pos2(x, display.top() + 24.0), Align2::LEFT_TOP, room, dash, small, ink);
+                        }
+                        let at = pos2(x, display.top() + 24.0);
+                        x += match place {
+                            Some(place) => nav::link(&p_display, &app.links, app.pointer, at, Align2::LEFT_TOP, width * share + 1.0, text, small, ink, place),
+                            None => draw::text(p, at, Align2::LEFT_TOP, width * share + 1.0, text, small, ink),
+                        };
+                    }
+                }
                 // The song playing can be liked from here, unless it is of the unfinished part.
                 if !app.playing_rest {
                     let loved = app.store.is_liked(track);
@@ -292,19 +345,22 @@ fn section_icon(p: &Painter, section: Section, center: Pos2, color: Color32) {
 
 fn status(app: &App, p: &Painter, l: &Layout) {
     p.rect_filled(l.status, 0.0, theme::BAR);
-    let songs = app.result.rows.len();
+    // What the place on screen holds: an album's or an artist's songs, or what the search and the filters leave.
+    let (songs, ms, size) = match (app.form(), &app.album, &app.artist) {
+        (Form::Album, Some(album), _) => {
+            let held = album.tracks.iter().map(|&id| &app.lib.tracks[id as usize]).filter(|track| !track.missing);
+            held.fold((0, 0, 0), |(n, ms, size), track| (n + 1, ms + u64::from(track.dur_ms), size + track.size))
+        }
+        (Form::Artist, _, Some(page)) => (page.songs, page.ms, page.bytes),
+        _ => (app.result.rows.len(), app.result.total_ms, app.result.total_bytes),
+    };
     let plural = |n: usize, word: &str| format!("{} {word}{}", count(n), if n == 1 { "" } else { "s" });
     let leading = match app.form() {
         Form::Grid => plural(app.albums.len(), "album") + "  ·  ",
-        Form::Artists => plural(app.result.artists.len(), "artist") + "  ·  ",
-        Form::Table | Form::Settings => String::new(),
+        Form::Artists => plural(app.artist_rows.len(), "artist") + "  ·  ",
+        Form::Table | Form::Settings | Form::Album | Form::Artist => String::new(),
     };
-    let summary = format!(
-        "{leading}{}  ·  {}  ·  {}",
-        plural(songs, "song"),
-        span(app.result.total_ms),
-        bytes(app.result.total_bytes),
-    );
+    let summary = format!("{leading}{}  ·  {}  ·  {}", plural(songs, "song"), span(ms), bytes(size));
     // What was just done is said for a few seconds, in place of the totals; then how many songs are picked, if several are.
     let said = app.notice.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(8)).map(|(text, _)| text.clone());
     let picked = (app.picked.len() > 1).then(|| {
@@ -324,66 +380,62 @@ fn status(app: &App, p: &Painter, l: &Layout) {
     draw::text(p, pos2(l.status.right() - 12.0, l.status.center().y), Align2::RIGHT_CENTER, 90.0, &took, &app.fonts.small, theme::FAINT);
 }
 
-fn browser(p: &Painter, area: Rect, browser: &Browser, albums: &[u32], shelf: &mut Shelf, focused: bool, scope: Scope) {
-    let p = &p.with_clip_rect(area);
-    match &browser.detail {
-        Some(detail) => {
-            let (Scope::Library(back) | Scope::Artist(back)) = scope;
-            album_detail(p, area, detail, shelf, focused, back);
-        }
-        None => album_grid(p, area, &browser.grid, albums, shelf, focused, scope),
-    }
-}
-
-fn album_grid(p: &Painter, area: Rect, grid: &Grid, albums: &[u32], shelf: &mut Shelf, focused: bool, scope: Scope) {
+fn album_grid(p: &Painter, area: Rect, grid: &Grid, albums: &[u32], shelf: &mut Shelf, focused: bool) {
     if albums.is_empty() {
         draw::text(p, area.center(), Align2::CENTER_CENTER, area.width(), shelf.empty, &shelf.fonts.body, theme::FAINT);
         return;
     }
     let cells = Cells::new(area, shelf.tile);
+    shelf.tile = cells.tile;
     for index in cells.shown(grid.scroll, albums.len()) {
-        let id = albums[index] as usize;
-        let (album, info) = (&shelf.lib.albums[id], &shelf.info[id]);
-        let cover = cells.cover(index, grid.scroll);
-        if index == grid.cursor {
-            let ring = Stroke::new(3.0, if focused { theme::ACCENT } else { theme::IDLE });
-            p.rect_stroke(cover.expand(5.0), 9.0, ring, StrokeKind::Inside);
-        }
-        draw::cover(p, cover, shelf.art.get(info.art), 5.0);
-
-        let title = if album.name.is_empty() { "Unknown Album" } else { &album.name };
-        let room = if info.verified { cells.tile - BADGE - BADGE_GAP } else { cells.tile };
-        let used = draw::text(p, pos2(cover.left(), cover.bottom() + 7.0), Align2::LEFT_TOP, room, title, &shelf.fonts.body, theme::TEXT);
-        if info.verified {
-            let middle = cover.bottom() + 7.0 + draw::cap_middle(p, &shelf.fonts.body);
-            draw::verified(p, pos2(cover.left() + used + BADGE_GAP + BADGE / 2.0, middle), BADGE, theme::FAINT);
-        }
-        let under = pos2(cover.left(), cover.bottom() + 25.0);
-        let mut caption = match scope {
-            Scope::Library(_) => artist_name(shelf.lib, album.artist).to_owned(),
-            Scope::Artist(_) if info.year > 0 => info.year.to_string(),
-            Scope::Artist(_) => String::new(),
-        };
-        // A single or an EP says so, as it often bears the name of the album it comes from.
-        if let Some(kind) = small_release(shelf.lib, info) {
-            caption = if caption.is_empty() { kind.to_owned() } else { format!("{caption} · {kind}") };
-        }
-        draw::text(p, under, Align2::LEFT_TOP, cells.tile, &caption, &shelf.fonts.small, theme::MUTED);
+        let ring = (index == grid.cursor).then_some(if focused { theme::ACCENT } else { theme::IDLE });
+        album_tile(p, shelf, cells.cover(index, grid.scroll), albums[index] as usize, ring, Under::Artist);
     }
 }
 
-/// "Single" or "EP" for an album that is one; None for anything else.
-fn small_release<'a>(lib: &'a Library, info: &AlbumInfo) -> Option<&'a str> {
-    lib.kinds.get(info.kind as usize).map(String::as_str).filter(|kind| matches!(*kind, "Single" | "EP"))
+/// One album in a grid: its cover, with a ring where the cursor is, its name, and under that whose it is or when it
+/// came out. A single or an EP says so.
+pub(super) fn album_tile(p: &Painter, shelf: &mut Shelf, cover: Rect, id: usize, ring: Option<Color32>, under: Under) {
+    let (album, info) = (&shelf.lib.albums[id], &shelf.info[id]);
+    if let Some(color) = ring {
+        artists::ring(p, cover, color);
+    }
+    draw::cover(p, cover, shelf.art.get(info.art), 5.0);
+    let tile = cover.width();
+
+    let title = if album.name.is_empty() { "Unknown Album" } else { &album.name };
+    let room = if info.verified { tile - BADGE - BADGE_GAP } else { tile };
+    let used = draw::text(p, pos2(cover.left(), cover.bottom() + 7.0), Align2::LEFT_TOP, room, title, &shelf.fonts.body, theme::TEXT);
+    if info.verified {
+        let middle = cover.bottom() + 7.0 + draw::cap_middle(p, &shelf.fonts.body);
+        draw::verified(p, pos2(cover.left() + used + BADGE_GAP + BADGE / 2.0, middle), BADGE, theme::FAINT);
+    }
+    let at = pos2(cover.left(), cover.bottom() + 25.0);
+    // A single or an EP says so, as it often bears the name of the album it comes from.
+    let kind = small_release(shelf.lib, info);
+    match under {
+        Under::Artist => {
+            let name = artist_name(shelf.lib, album.artist);
+            let place = Place::Artist(shelf.lib.artists[album.artist as usize].clone());
+            let used = nav::link(p, shelf.links, shelf.pointer, at, Align2::LEFT_TOP, tile, name, &shelf.fonts.small, theme::MUTED, place);
+            if let Some(kind) = kind {
+                draw::text(p, pos2(at.x + used, at.y), Align2::LEFT_TOP, tile - used, &format!(" · {kind}"), &shelf.fonts.small, theme::MUTED);
+            }
+        }
+        Under::Year => {
+            let year = (info.year > 0).then(|| info.year.to_string());
+            let caption = [year.as_deref(), kind].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            draw::text(p, at, Align2::LEFT_TOP, tile, &caption, &shelf.fonts.small, theme::MUTED);
+        }
+    }
 }
 
-fn album_detail(p: &Painter, area: Rect, detail: &Detail, shelf: &mut Shelf, focused: bool, back: &str) {
+fn album_detail(p: &Painter, area: Rect, detail: &Detail, shelf: &mut Shelf, focused: bool) {
     let rects = detail_rects(area);
     let (album, info) = (&shelf.lib.albums[detail.album as usize], &shelf.info[detail.album as usize]);
     let artist = artist_name(shelf.lib, album.artist);
     let fonts = shelf.fonts;
 
-    draw::text(p, rects.back.left_center(), Align2::LEFT_CENTER, rects.back.width(), &format!("‹  {back}"), &fonts.body, theme::ACCENT);
     draw::cover(p, rects.cover, shelf.art.get(info.art), 6.0);
 
     let (left, top, width) = (rects.heading.left(), rects.heading.top(), rects.heading.width());
@@ -393,7 +445,8 @@ fn album_detail(p: &Painter, area: Rect, detail: &Detail, shelf: &mut Shelf, foc
     if info.verified {
         draw::verified(p, pos2(left + used + BADGE_GAP + TITLE_BADGE / 2.0, top + draw::cap_middle(p, &fonts.title)), TITLE_BADGE, theme::FAINT);
     }
-    draw::text(p, pos2(left, top + 33.0), Align2::LEFT_TOP, width, artist, &fonts.body, theme::ACCENT);
+    let to_artist = Place::Artist(shelf.lib.artists[album.artist as usize].clone());
+    nav::link(p, shelf.links, shelf.pointer, pos2(left, top + 33.0), Align2::LEFT_TOP, width, artist, &fonts.body, theme::ACCENT, to_artist);
     let (genre, subgenre) = detail.tracks.first().map_or(("", ""), |&t| {
         let track = &shelf.lib.tracks[t as usize];
         (track.genre.as_str(), track.subgenre.as_str())
@@ -478,55 +531,11 @@ fn album_detail(p: &Painter, area: Rect, detail: &Detail, shelf: &mut Shelf, foc
         } else if track.unconfirmed {
             draw::text(p, pos2(title_left + used + 12.0, mid), Align2::LEFT_CENTER, room - used - 12.0, &track.reason, &fonts.small, if lit { soft } else { theme::FAINT });
         } else if !track.artist.is_empty() && !track.artist.eq_ignore_ascii_case(artist) {
-            // On compilations each track names its own artist.
-            draw::text(p, pos2(title_left + used + 12.0, mid), Align2::LEFT_CENTER, room - used - 12.0, &track.artist, &fonts.small, soft);
+            // On compilations each track names its own artist, which leads to them.
+            let place = Place::Artist(track.artist.clone());
+            nav::link(p, shelf.links, shelf.pointer, pos2(title_left + used + 12.0, mid), Align2::LEFT_CENTER, room - used - 12.0, &track.artist, &fonts.small, soft, place);
         }
     }
-}
-
-fn artists(app: &mut App, p: &Painter, l: &Layout) {
-    let (list_rect, pane) = artists_rects(l.main);
-    let (header, body) = pane_rects(pane);
-    let in_main = app.focus == Focus::Main;
-    let playing = app.playing_here();
-    let App { lib, info, art, fonts, result, artist_list, artist_albums, artist_browser, artist_in_grid, settings, liked, pointer, rest_shown, .. } = app;
-    let liked: &[bool] = if *rest_shown { &[] } else { liked };
-
-    {
-        let p = &p.with_clip_rect(list_rect);
-        for row in artist_list.shown(result.artists.len()) {
-            let rect = row_rect(list_rect, row - artist_list.top, ARTIST_ROW).shrink2(vec2(8.0, 1.0));
-            let selected = row == artist_list.cursor;
-            let lit = selected && in_main && !*artist_in_grid;
-            if selected {
-                p.rect_filled(rect, 5.0, if lit { theme::ACCENT } else { theme::IDLE });
-            }
-            let name = artist_name(lib, result.artists[row].id);
-            let ink = if lit { theme::ON_ACCENT } else { theme::TEXT };
-            draw::text(p, pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, rect.width() - 20.0, name, &fonts.body, ink);
-        }
-    }
-    p.vline(list_rect.right() + 0.5, l.main.y_range(), Stroke::new(1.0, theme::LINE));
-
-    let Some(artist) = result.artists.get(artist_list.cursor) else {
-        draw::text(p, pane.center(), Align2::CENTER_CENTER, pane.width(), "No artists", &fonts.body, theme::FAINT);
-        return;
-    };
-    let name = artist_name(lib, artist.id);
-    let left = header.left() + 26.0;
-    let width = header.width() - 52.0;
-    draw::text(p, pos2(left, header.top() + 18.0), Align2::LEFT_TOP, width, name, &fonts.title, theme::TEXT);
-    let facts = format!(
-        "{} {}  ·  {} {}",
-        count(artist_albums.len()),
-        if artist_albums.len() == 1 { "album" } else { "albums" },
-        count(artist.count as usize),
-        if artist.count == 1 { "song" } else { "songs" },
-    );
-    draw::text(p, pos2(left, header.top() + 48.0), Align2::LEFT_TOP, width, &facts, &fonts.small, theme::MUTED);
-
-    let mut shelf = Shelf { lib, info, art, fonts, playing, tile: settings.cover, liked, pointer: *pointer, empty: "No albums" };
-    browser(p, body, artist_browser, artist_albums, &mut shelf, in_main && *artist_in_grid, Scope::Artist(name));
 }
 
 fn songs(app: &App, p: &Painter, l: &Layout) {
@@ -608,7 +617,17 @@ fn songs(app: &App, p: &Painter, l: &Layout) {
                 _ => (value, theme::FAINT),
             };
             let (pos, anchor) = cell_anchor(spec, mid);
-            draw::text(p, pos, anchor, spec.right - spec.left, &value, &fonts.body, if lit { theme::ON_ACCENT } else { ink });
+            let ink = if lit { theme::ON_ACCENT } else { ink };
+            // The artist and the album lead to their pages.
+            let place = match spec.column {
+                Column::Artist if !track.missing => Some(app.artist_of(id)),
+                Column::Album if !track.missing && !track.album.is_empty() => Some(app.album_of(id)),
+                _ => None,
+            };
+            match place {
+                Some(place) => nav::link(p, &app.links, app.pointer, pos, anchor, spec.right - spec.left, &value, &fonts.body, ink, place),
+                None => draw::text(p, pos, anchor, spec.right - spec.left, &value, &fonts.body, ink),
+            };
         }
     }
 }
@@ -641,11 +660,6 @@ fn help(app: &App, p: &Painter, screen: Rect) {
         draw::text(p, pos2(body.left(), mid), Align2::LEFT_CENTER, keys_width + 4.0, keys, &fonts.strong, theme::TEXT);
         draw::text(p, pos2(body.left() + keys_width + 28.0, mid), Align2::LEFT_CENTER, what_width + 4.0, what, &fonts.body, theme::MUTED);
     }
-}
-
-fn artist_name(lib: &Library, id: u32) -> &str {
-    let name = &lib.artists[id as usize];
-    if name.is_empty() { "Unknown Artist" } else { name }
 }
 
 /// A song's heart in a list: filled when it is liked, an outline otherwise; white on a lit row.

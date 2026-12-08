@@ -247,9 +247,211 @@ impl Grid {
     }
 }
 
+/// Height of the heading over a group of covers on a page of groups.
+pub const SHELF_HEAD: f32 = 40.0;
+/// Space between the last row of one group and the heading of the next.
+const SHELF_GAP: f32 = 18.0;
+
+/// Where the covers of a page go that shows them in groups, each under its heading, below a header; the page scrolls
+/// as one, by pixels. A cover is known by its place in all the groups' covers, one group after another.
+pub struct Shelves {
+    cells: Cells,
+    /// Per group: its first cover, how many it has, and how far below the page's top its heading starts.
+    groups: Vec<(usize, usize, f32)>,
+    height: f32,
+}
+
+impl Shelves {
+    /// Groups of `lens` covers each, below a header `header` tall. An empty group takes no room.
+    pub fn new(area: Rect, min_tile: f32, header: f32, lens: &[usize]) -> Self {
+        let cells = Cells::new(area, min_tile);
+        let (mut groups, mut first, mut at) = (Vec::with_capacity(lens.len()), 0, header);
+        for &len in lens {
+            groups.push((first, len, at));
+            if len > 0 {
+                at += SHELF_HEAD + len.div_ceil(cells.cols) as f32 * cells.step_y - ROW_GAP + SHELF_GAP;
+            }
+            first += len;
+        }
+        Shelves { cells, groups, height: at + PAD }
+    }
+
+    pub fn tile(&self) -> f32 {
+        self.cells.tile
+    }
+
+    pub fn len(&self) -> usize {
+        self.groups.last().map_or(0, |&(first, len, _)| first + len)
+    }
+
+    /// Group, row in it and column of a cover.
+    fn place(&self, index: usize) -> (usize, usize, usize) {
+        let group = self.groups.iter().rposition(|&(first, len, _)| len > 0 && first <= index).unwrap_or(0);
+        let within = index - self.groups[group].0;
+        (group, within / self.cells.cols, within % self.cells.cols)
+    }
+
+    /// The strip a group's heading is written in, at scroll offset `scroll`; None for an empty group.
+    pub fn heading(&self, group: usize, scroll: f32) -> Option<Rect> {
+        let &(_, len, top) = self.groups.get(group)?;
+        let area = self.cells.area;
+        (len > 0).then(|| Rect::from_min_size(pos2(area.left() + PAD, area.top() + top - scroll), vec2(area.width() - 2.0 * PAD, SHELF_HEAD)))
+    }
+
+    pub fn cover(&self, index: usize, scroll: f32) -> Rect {
+        let (group, row, col) = self.place(index);
+        let area = self.cells.area;
+        let top = area.top() + self.groups[group].2 + SHELF_HEAD + row as f32 * self.cells.step_y - scroll;
+        Rect::from_min_size(pos2(area.left() + PAD + col as f32 * self.cells.step_x, top), vec2(self.cells.tile, self.cells.tile))
+    }
+
+    /// Covers at least partly in view.
+    pub fn shown(&self, scroll: f32) -> impl Iterator<Item = usize> + '_ {
+        let area = self.cells.area;
+        (0..self.len()).filter(move |&i| {
+            let cover = self.cover(i, scroll);
+            cover.bottom() + CAPTION > area.top() && cover.top() < area.bottom()
+        })
+    }
+
+    /// The cover, or its caption, under `pos`.
+    pub fn hit(&self, pos: Pos2, scroll: f32) -> Option<usize> {
+        if !self.cells.area.contains(pos) {
+            return None;
+        }
+        self.shown(scroll).find(|&i| {
+            let cover = self.cover(i, scroll);
+            Rect::from_min_max(cover.min, pos2(cover.right(), cover.bottom() + CAPTION)).contains(pos)
+        })
+    }
+
+    pub fn content_height(&self) -> f32 {
+        self.height
+    }
+
+    /// The cover a move from `cursor` lands on. Up and down go by rows and cross from one group into the next,
+    /// keeping the column where the row allows; None when asked to go left from the first column.
+    pub fn go(&self, cursor: usize, mv: Move, rows_visible: usize) -> Option<usize> {
+        let len = self.len();
+        if len == 0 {
+            return (mv != Move::Left).then_some(0);
+        }
+        let cols = self.cells.cols;
+        let (group, row, col) = self.place(cursor);
+        let (first, count, _) = self.groups[group];
+        let filled: Vec<usize> = (0..self.groups.len()).filter(|&g| self.groups[g].1 > 0).collect();
+        let at = filled.iter().position(|&g| g == group).unwrap_or(0);
+        let last_row = |g: usize| (self.groups[g].1 - 1) / cols;
+        let step_rows = |cursor: usize, rows: usize, down: bool| (0..rows).fold(cursor, |c, _| self.go(c, if down { Move::Down } else { Move::Up }, 1).unwrap_or(c));
+        Some(match mv {
+            Move::Left if col == 0 => return None,
+            Move::Left => cursor - 1,
+            Move::Right => (cursor + 1).min(len - 1),
+            Move::Up if row > 0 => cursor - cols,
+            Move::Up => match at.checked_sub(1).map(|a| filled[a]) {
+                Some(above) => {
+                    let (start, n, _) = self.groups[above];
+                    (start + last_row(above) * cols + col).min(start + n - 1)
+                }
+                None => cursor,
+            },
+            Move::Down if cursor + cols < first + count => cursor + cols,
+            // From the row above a short last row, Down still reaches that row.
+            Move::Down if row < last_row(group) => first + count - 1,
+            Move::Down => match filled.get(at + 1) {
+                Some(&below) => {
+                    let (start, n, _) = self.groups[below];
+                    (start + col).min(start + n - 1)
+                }
+                None => cursor,
+            },
+            Move::PageUp => step_rows(cursor, rows_visible.max(1), false),
+            Move::PageDown => step_rows(cursor, rows_visible.max(1), true),
+            Move::HalfUp => step_rows(cursor, (rows_visible / 2).max(1), false),
+            Move::HalfDown => step_rows(cursor, (rows_visible / 2).max(1), true),
+            Move::Top => 0,
+            Move::Bottom => len - 1,
+        })
+    }
+}
+
+/// Cursor and scroll of a page of [`Shelves`].
+#[derive(Clone, Copy, Default)]
+pub struct ShelfView {
+    pub cursor: usize,
+    pub scroll: f32,
+    rows_visible: usize,
+    reveal: bool,
+}
+
+impl ShelfView {
+    /// Moves the cursor; returns true when asked to go left from the first column.
+    pub fn go(&mut self, shelves: &Shelves, mv: Move) -> bool {
+        match shelves.go(self.cursor, mv, self.rows_visible) {
+            Some(index) => {
+                self.set(index, shelves.len());
+                false
+            }
+            None => true,
+        }
+    }
+
+    pub fn set(&mut self, index: usize, len: usize) {
+        self.cursor = index.min(len.saturating_sub(1));
+        self.reveal = true;
+    }
+
+    pub fn scroll_by(&mut self, pixels: f32) {
+        self.scroll += pixels;
+    }
+
+    /// Fits the page to `shelves`; call once per frame before painting. The cursor on the first row brings the
+    /// header back into view with it.
+    pub fn settle(&mut self, shelves: &Shelves) {
+        let area = shelves.cells.area;
+        self.rows_visible = (area.height() / shelves.cells.step_y).floor().max(1.0) as usize;
+        self.cursor = self.cursor.min(shelves.len().saturating_sub(1));
+        if self.reveal && shelves.len() > 0 {
+            let cover = shelves.cover(self.cursor, self.scroll);
+            let (top, bottom) = (cover.top() - SHELF_HEAD - area.top() + self.scroll, cover.bottom() + CAPTION + PAD - area.top() + self.scroll);
+            if self.cursor == 0 || top < self.scroll {
+                self.scroll = if self.cursor < shelves.cells.cols { 0.0 } else { top };
+            } else if bottom > self.scroll + area.height() {
+                self.scroll = bottom - area.height();
+            }
+            self.reveal = false;
+        }
+        self.scroll = self.scroll.clamp(0.0, (shelves.content_height() - area.height()).max(0.0));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_of_groups_is_moved_through_row_by_row_from_one_group_into_the_next() {
+        // 3 columns: albums 0..5 (rows of 3 and 2), no singles, appearances 5..9 (rows of 3 and 1).
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(3.0 * 100.0 + 2.0 * GAP + 2.0 * PAD, 600.0));
+        let shelves = Shelves::new(area, 100.0, 120.0, &[5, 0, 4]);
+        assert_eq!((shelves.cells.cols, shelves.len()), (3, 9));
+        let go = |from: usize, mv: Move| shelves.go(from, mv, 2);
+        assert_eq!(go(1, Move::Down), Some(4));
+        assert_eq!(go(2, Move::Down), Some(4), "from above a short last row, down reaches it");
+        assert_eq!(go(4, Move::Down), Some(6), "into the next group that has covers, same column");
+        assert_eq!(go(3, Move::Down), Some(5));
+        assert_eq!(go(6, Move::Up), Some(4), "back up into the last row above");
+        assert_eq!(go(7, Move::Up), Some(4), "a column the row above lacks: its last cover");
+        assert_eq!(go(8, Move::Down), Some(8), "nothing below the last group");
+        assert_eq!(go(0, Move::Up), Some(0));
+        assert_eq!(go(5, Move::Left), None, "left from the first column leaves");
+        assert_eq!(go(4, Move::Right), Some(5), "right runs on into the next group");
+        assert!(shelves.heading(1, 0.0).is_none(), "an empty group has no heading");
+        let (albums, appearances) = (shelves.heading(0, 0.0).unwrap(), shelves.heading(2, 0.0).unwrap());
+        assert_eq!(albums.top(), 120.0, "the first heading under the header");
+        assert!(shelves.cover(4, 0.0).bottom() < appearances.top() && appearances.bottom() <= shelves.cover(5, 0.0).top());
+        assert_eq!(shelves.hit(shelves.cover(7, 0.0).center(), 0.0), Some(7));
+    }
 
     fn grid(cols: usize, cursor: usize) -> Grid {
         Grid { cursor, cols, rows_visible: 2, ..Grid::default() }

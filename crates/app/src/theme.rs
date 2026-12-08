@@ -60,6 +60,10 @@ pub struct Fonts {
     /// Column headers and the sidebar heading.
     pub label: FontId,
     pub title: FontId,
+    /// The heading over a group on a page, such as an artist's albums.
+    pub heading: FontId,
+    /// An artist's name at the top of their page.
+    pub big: FontId,
 }
 
 impl Fonts {
@@ -71,6 +75,8 @@ impl Fonts {
             strong: FontId::new(13.5, strong()),
             label: FontId::new(11.0, strong()),
             title: FontId::new(22.0, strong()),
+            heading: FontId::new(17.0, strong()),
+            big: FontId::new(30.0, strong()),
         }
     }
 }

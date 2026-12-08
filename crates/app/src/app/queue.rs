@@ -61,12 +61,9 @@ impl App {
     /// and the songs in the order shown, but for those the collection lacks.
     fn listed(&self) -> Option<(String, Vec<u32>)> {
         let lib = &self.lib;
-        let opened = match self.form() {
-            Form::Grid => self.albums_browser.detail.as_ref(),
-            Form::Artists => self.artist_browser.detail.as_ref(),
-            Form::Table => None,
-            Form::Settings => return None,
-        };
+        if self.form() == Form::Settings {
+            return None;
+        }
         let f = &self.filters;
         let narrowed = format!(
             "?{}|{}|{}|{}|{}",
@@ -76,14 +73,12 @@ impl App {
             f.sound.map_or("", |sound| sound.label()),
             f.decade.map_or(String::new(), |decade| decade.to_string()),
         );
-        let (name, songs) = if let Some(detail) = opened {
+        let (name, songs) = if let (Form::Album, Some(detail)) = (self.form(), &self.album) {
             let album = &lib.albums[detail.album as usize];
             let release = detail.tracks.first().map_or("", |&id| lib.tracks[id as usize].mb_release.as_str());
             (format!("album/{}/{}/{release}", lib.artists[album.artist as usize], album.name), detail.tracks.clone())
-        } else if self.form() == Form::Artists && self.artist_in_grid {
-            let artist = self.result.artists.get(self.artist_list.cursor)?;
-            let view = lib.view(&Query { artist: Some(artist.id), ..self.query() }, Column::Album, false);
-            (format!("artist/{}{narrowed}", lib.artists[artist.id as usize]), view.rows)
+        } else if let (Form::Artist, Some(page)) = (self.form(), &self.artist) {
+            (format!("artist/{}", page.name), self.artist_songs(page))
         } else {
             // Albums, Artists and Songs all list the library, as far as the search and the filters let them.
             let name = match self.section {

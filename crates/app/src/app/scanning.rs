@@ -198,6 +198,7 @@ impl App {
     /// and stays where it is in its queue, found again by its path.
     pub(super) fn take_library(&mut self, index: &Path) -> Result<(), String> {
         let (lib, source) = open_index(index, None, &self.gone)?;
+        let mark = self.bookmark();
         let here = self.playing_rest == self.rest_shown;
         let playing = self.playing.filter(|_| here).map(|id| self.lib.tracks[id as usize].path.clone());
         let carried = here.then(|| self.queue.carry(&self.lib));
@@ -218,9 +219,8 @@ impl App {
         self.queue = carried.map_or_else(Default::default, |carried| carried.find(&self.lib));
         self.playing = playing.and_then(|path| self.lib.tracks.iter().position(|track| track.path == path)).map(|i| i as u32);
 
-        (self.albums_browser, self.artist_browser) = (Browser::default(), Browser::default());
+        self.albums_grid = Grid::default();
         (self.artist_list, self.songs) = (List::default(), List::default());
-        self.artist_in_grid = false;
         self.picked.clear();
         self.carry = None;
         self.actions = None;
@@ -229,6 +229,7 @@ impl App {
         }
         self.library_changed();
         self.search_changed();
+        self.reopen(mark);
         Ok(())
     }
 }
