@@ -101,7 +101,7 @@ impl App {
                     add(Target::ArtistPage, l.main, (page.view.scroll / content, l.main.height() / content, content));
                 }
             }
-            Form::Table => add(Target::Songs, songs_rects(l.main).1, of_list(&self.songs, self.result.rows.len())),
+            Form::Table => add(Target::Songs, songs_rects(self.table(l.main)).1, of_list(&self.songs, self.result.rows.len())),
             Form::Settings => {}
         }
         bars

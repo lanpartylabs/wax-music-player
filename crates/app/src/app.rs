@@ -5,6 +5,7 @@
 
 mod actions;
 mod artists;
+mod buttons;
 mod carry;
 mod filters;
 mod nav;
@@ -48,6 +49,8 @@ const SIDEBAR_WIDTH: f32 = 180.0;
 const SIDEBAR_ROW: f32 = 30.0;
 const SONG_HEAD: f32 = 28.0;
 const SONG_ROW: f32 = 26.0;
+/// A playlist's name and its buttons line up with the titles of its songs.
+const LIST_PAD: f32 = 34.0;
 /// Rows of an opened album's track list.
 const TRACK_ROW: f32 = 30.0;
 const DETAIL_COVER: f32 = 220.0;
@@ -284,6 +287,8 @@ struct Layout {
     forward: Rect,
     /// The filters' part of the toolbar; zero-sized when they are not shown.
     filters: Rect,
+    /// Random album, at the toolbar's right end over the albums; zero-sized elsewhere.
+    random: Rect,
     /// One per section of the sidebar, in the order of [`App::sections`].
     items: Vec<Rect>,
     /// The headings over the playlists and the unfinished states, and where each goes.
@@ -291,7 +296,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(screen: Rect, sections: &[Section], filter_bar: bool) -> Self {
+    fn new(screen: Rect, sections: &[Section], filter_bar: bool, random: bool) -> Self {
         let bar = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + BAR_HEIGHT));
         let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - STATUS_HEIGHT), screen.max);
         let (top, bottom) = (bar.bottom() + 1.0, status.top() - 1.0);
@@ -299,7 +304,10 @@ impl Layout {
         let content = Rect::from_min_max(pos2(sidebar.right() + 1.0, top), pos2(screen.right(), bottom));
         let (toolbar, main) = content.split_top_bottom_at_y(content.top() + filters::BAR);
         let (back, forward) = App::nav_buttons(toolbar);
-        let filters = if filter_bar { Rect::from_min_max(pos2(toolbar.left() + nav::BUTTONS, toolbar.top()), toolbar.max) } else { Rect::ZERO };
+        let random = if random { buttons::random_rect(toolbar, filters::PAD) } else { Rect::ZERO };
+        // The filters keep clear of Random album.
+        let right = if random.width() > 0.0 { random.left() - filters::GAP + filters::PAD } else { toolbar.right() };
+        let filters = if filter_bar { Rect::from_min_max(pos2(toolbar.left() + nav::BUTTONS, toolbar.top()), pos2(right, toolbar.bottom())) } else { Rect::ZERO };
 
         let mid = bar.center().y;
         let play = Rect::from_center_size(pos2(screen.left() + 128.0, mid), vec2(36.0, 36.0));
@@ -342,11 +350,11 @@ impl Layout {
             items.push(item(at));
             at += SIDEBAR_ROW;
         }
-        Layout { bar, sidebar, main, status, shuffle, play, previous, next, volume, display, search, toolbar, back, forward, filters, items, headings }
+        Layout { bar, sidebar, main, status, shuffle, play, previous, next, volume, display, search, toolbar, back, forward, filters, random, items, headings }
     }
 }
 
-/// The song table split into its column header and rows.
+/// The song table split into its column header and rows; `main` is what [`App::table`] leaves it.
 fn songs_rects(main: Rect) -> (Rect, Rect) {
     let head = Rect::from_min_max(main.min, pos2(main.right(), main.top() + SONG_HEAD));
     (head, Rect::from_min_max(pos2(main.left(), head.bottom() + 1.0), main.max))
@@ -824,6 +832,11 @@ impl App {
         }
     }
 
+    /// What of `main` the song table has: a playlist's page has its name and its buttons above it.
+    fn table(&self, main: Rect) -> Rect {
+        if self.listing().is_some() { Rect::from_min_max(pos2(main.left(), main.top() + buttons::HEADER), main.max) } else { main }
+    }
+
     fn form(&self) -> Form {
         match self.place {
             Place::Album(_) => return Form::Album,
@@ -1210,8 +1223,8 @@ impl App {
                 Key::Minus if !m.command => self.step_volume(-1.0),
                 Key::Equals | Key::Plus if !m.command => self.step_volume(1.0),
                 Key::M => self.toggle_mute(),
-                Key::X if m.shift => self.step_shuffle(-1),
-                Key::X => self.step_shuffle(1),
+                Key::X => self.toggle_shuffle(),
+                Key::R if !m.command && self.form() == Form::Grid => self.play_random_album(),
                 Key::Tab => self.focus = if self.focus == Focus::Main { Focus::Sidebar } else { Focus::Main },
                 Key::Escape if self.let_go_of_picks() => {}
                 Key::Escape if self.focus == Focus::Filters => self.leave_filters(),
@@ -1396,7 +1409,10 @@ impl App {
         } else if l.play.contains(pos) {
             self.toggle_pause();
         } else if l.shuffle.contains(pos) {
-            self.step_shuffle(1);
+            self.toggle_shuffle();
+        } else if let Some(button) = self.button_at(pos, l) {
+            self.focus = Focus::Main;
+            self.press_button(button);
         } else if l.previous.contains(pos) {
             self.skip(-1);
         } else if l.next.contains(pos) {
@@ -1448,7 +1464,7 @@ impl App {
             Form::Artists => self.artist_index_press(pos, l.main),
             Form::Artist => self.artist_page_press(pos, l.main),
             Form::Table => {
-                let (head, rows) = songs_rects(l.main);
+                let (head, rows) = songs_rects(self.table(l.main));
                 if head.contains(pos) {
                     // A playlist keeps its own order.
                     let columns = song_columns(head, matches!(self.section, Section::Rest(_)));
@@ -1495,7 +1511,7 @@ impl App {
                 album.track(row)
             }),
             Form::Table => {
-                let rows = songs_rects(l.main).1;
+                let rows = songs_rects(self.table(l.main)).1;
                 self.songs.hit(rows, SONG_ROW, pos, self.result.rows.len()).map(|row| self.result.rows[row])
             }
             Form::Grid | Form::Artists | Form::Artist | Form::Settings => None,
@@ -1527,7 +1543,7 @@ impl App {
             }
             Form::Settings => {}
             Form::Table => {
-                let rows = songs_rects(l.main).1;
+                let rows = songs_rects(self.table(l.main)).1;
                 self.songs.settle(self.result.rows.len(), rows_in(rows, SONG_ROW));
             }
         }
@@ -1625,7 +1641,7 @@ fn cover_id(art: &str) -> u64 {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let screen = ui.max_rect();
-        let layout = Layout::new(screen, &self.sections(), self.filters_shown());
+        let layout = Layout::new(screen, &self.sections(), self.filters_shown(), self.form() == Form::Grid);
         self.art.begin_frame(ui.ctx());
         if let Some(other) = &mut self.shelved {
             other.art.begin_frame(ui.ctx());
@@ -1635,12 +1651,12 @@ impl eframe::App for App {
         self.handle_input(ui, &layout);
         self.keep_volume(false);
         // Input may have changed the sections, the index on screen or whether the filter bar shows.
-        let layout = Layout::new(screen, &self.sections(), self.filters_shown());
+        let layout = Layout::new(screen, &self.sections(), self.filters_shown(), self.form() == Form::Grid);
         self.settle(&layout);
         paint::all(self, ui.painter(), &layout, screen);
         if self.carry.as_ref().is_some_and(carry::Carry::moving) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if self.over_link() {
+        } else if self.over_link() || self.pointer.is_some_and(|at| self.button_at(at, &layout).is_some()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         self.art.end_frame();
@@ -1683,7 +1699,7 @@ mod tests {
 
     #[test]
     fn the_volume_sits_beside_the_buttons_until_the_window_is_too_narrow() {
-        let layout = |width: f32| Layout::new(Rect::from_min_size(Pos2::ZERO, vec2(width, 700.0)), &[Section::Albums, Section::Settings], false);
+        let layout = |width: f32| Layout::new(Rect::from_min_size(Pos2::ZERO, vec2(width, 700.0)), &[Section::Albums, Section::Settings], false, false);
         let wide = layout(1280.0);
         assert!(wide.volume.left() > wide.next.right() && wide.volume.right() < wide.display.left(), "between the buttons and the display");
         assert!(wide.shuffle.right() < wide.previous.left() && wide.shuffle.left() > 0.0, "shuffle left of the others");
@@ -1691,6 +1707,20 @@ mod tests {
         assert!(narrow.volume.width() >= volume::NARROWEST && narrow.volume.right() < narrow.search.left(), "kept, shorter, while the search field leaves room");
         assert_eq!(narrow.display, Rect::ZERO, "the display gives way first");
         assert_eq!(layout(400.0).volume, Rect::ZERO);
+    }
+
+    #[test]
+    fn random_album_sits_clear_of_the_filters_and_is_its_die_alone_in_a_narrow_window() {
+        let layout = |width: f32, random: bool| {
+            Layout::new(Rect::from_min_size(Pos2::ZERO, vec2(width, 700.0)), &[Section::Albums, Section::Settings], true, random)
+        };
+        let wide = layout(1280.0, true);
+        assert!(wide.random.width() > 100.0 && wide.random.right() < wide.toolbar.right(), "written out, at the right end");
+        assert!(wide.filters.right() - filters::PAD < wide.random.left(), "the filters end before it");
+        let narrow = layout(900.0, true);
+        assert!(narrow.random.width() < 40.0 && narrow.random.right() < narrow.toolbar.right(), "its die alone");
+        assert_eq!(layout(1280.0, false).random, Rect::ZERO, "only over the albums");
+        assert_eq!(layout(1280.0, false).filters.right(), wide.toolbar.right());
     }
 
     #[test]

@@ -20,6 +20,8 @@ pub const FAINT: Color32 = Color32::from_rgb(0xa5, 0x9f, 0x93);
 
 /// Selection in the part of the window that has the keyboard.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xde);
+/// The accent under the pointer, on a button filled with it.
+pub const ACCENT_DEEP: Color32 = Color32::from_rgb(0x24, 0x5d, 0xc4);
 pub const ON_ACCENT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
 /// A row picked along with others, beside the one the cursor is on.
 pub const PICKED: Color32 = Color32::from_rgb(0xcf, 0xdf, 0xf8);

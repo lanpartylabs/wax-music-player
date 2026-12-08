@@ -1,7 +1,10 @@
 //! The queue: the songs that play one after another. It keeps the list they came from, in that list's own order, and
-//! the order they play in, which is the list's own or one that shuffle dealt from it. Enter plays from the list on
-//! screen; the shuffle button (and `x`) steps through what shuffle shuffles, deals afresh what follows the song
-//! playing, and starts the list on screen when nothing is playing.
+//! the order they play in, which is the list's own or one that shuffle dealt from it.
+//!
+//! Enter plays from the list on screen, in a random order while the shuffle button (`x`) is on. A page's Play button
+//! plays it from the top and turns shuffle off; its Shuffle button turns shuffle on and plays it shuffled. Random album
+//! (`r`, over the albums) plays the albums shown in a random order, each one through. Turning shuffle on or off deals
+//! afresh what follows the song playing.
 
 use super::*;
 use crate::history;
@@ -18,6 +21,8 @@ pub(super) struct Queue {
     at: usize,
     /// When the song at `at` started, in Unix milliseconds.
     started: i64,
+    /// Whether it plays album by album in a random order with shuffle off: Random album's queue.
+    albums: bool,
 }
 
 /// A queue known by its songs' files, to be found again in another index.
@@ -27,6 +32,7 @@ pub(super) struct Carried {
     order: Vec<String>,
     at: usize,
     started: i64,
+    albums: bool,
 }
 
 impl Queue {
@@ -36,7 +42,8 @@ impl Queue {
 
     pub(super) fn carry(&self, lib: &Library) -> Carried {
         let paths = |songs: &[u32]| songs.iter().map(|&id| lib.tracks[id as usize].path.clone()).collect();
-        Carried { list: self.list.clone(), source: paths(&self.source), order: paths(&self.order), at: self.at, started: self.started }
+        let (list, at, started, albums) = (self.list.clone(), self.at, self.started, self.albums);
+        Carried { list, source: paths(&self.source), order: paths(&self.order), at, started, albums }
     }
 }
 
@@ -52,12 +59,12 @@ impl Carried {
                 order.push(id);
             }
         }
-        Queue { list: self.list, source, order, at, started: self.started }
+        Queue { list: self.list, source, order, at, started: self.started, albums: self.albums }
     }
 }
 
 impl App {
-    /// The list on screen, which Enter plays from and the shuffle button starts: the name shuffle keeps its round by,
+    /// The list on screen, which Enter and the buttons play from: the name shuffle keeps its round by,
     /// and the songs in the order shown, but for those the collection lacks.
     fn listed(&self) -> Option<(String, Vec<u32>)> {
         let lib = &self.lib;
@@ -104,53 +111,80 @@ impl App {
             .listed()
             .filter(|(_, songs)| songs.contains(&track))
             .unwrap_or_else(|| (format!("song/{}", self.lib.tracks[track as usize].path), vec![track]));
-        self.queue = Queue::new(list, songs);
+        self.start(Queue::new(list, songs), Some(track));
+    }
+
+    /// A page's Play button (`shuffled` false), which plays it from the top with shuffle off, or its Shuffle button,
+    /// which turns shuffle on and plays it shuffled.
+    pub(super) fn play_page(&mut self, shuffled: bool) {
+        self.set_shuffle(shuffled);
+        match self.listed().filter(|(_, songs)| !songs.is_empty()) {
+            Some((list, songs)) => self.start(Queue::new(list, songs), None),
+            None => self.notice = Some(("Nothing here to play".to_owned(), Instant::now())),
+        }
+    }
+
+    /// Random album: the albums shown, in a random order, each played through. Shuffle goes off, so that they do.
+    pub(super) fn play_random_album(&mut self) {
+        let Some((list, songs)) = self.listed().filter(|(_, songs)| !songs.is_empty()) else {
+            self.notice = Some(("No albums here to choose from".to_owned(), Instant::now()));
+            return;
+        };
+        self.set_shuffle(false);
+        self.start(Queue { albums: true, ..Queue::new(list, songs) }, None);
+    }
+
+    /// Plays `queue`, from `first` or from the top, in the order it asks for.
+    fn start(&mut self, queue: Queue, first: Option<u32>) {
+        self.queue = queue;
         self.playing_rest = self.rest_shown;
-        let over = self.arrange(Some(track), 0, history::now());
+        let over = self.arrange(first, 0, history::now());
         self.play_at(self.queue.at);
         if over {
             self.notice = Some(("Everything here has played this round, so the shuffle begins a new one".to_owned(), Instant::now()));
         }
     }
 
-    /// Steps what shuffle shuffles: songs, albums, artists, then off. What is playing plays on, and what follows it is
-    /// dealt afresh; with nothing playing, the list on screen starts.
-    pub(super) fn step_shuffle(&mut self, steps: isize) {
-        let was = self.settings.shuffle;
-        let mode = was.step(steps);
-        self.settings.shuffle = mode;
-        self.settings.save();
-        let over = if let Some(playing) = self.playing {
+    fn set_shuffle(&mut self, on: bool) {
+        if self.settings.shuffle != on {
+            self.settings.shuffle = on;
+            self.settings.save();
+        }
+    }
+
+    /// The shuffle button, and `x`: turns shuffle on or off. What is playing plays on, and what follows it is dealt
+    /// afresh.
+    pub(super) fn toggle_shuffle(&mut self) {
+        let was = self.order_mode();
+        self.set_shuffle(!self.settings.shuffle);
+        let mut said = if self.settings.shuffle { "Shuffle on".to_owned() } else { "Shuffle off".to_owned() };
+        if let Some(playing) = self.playing {
             // The songs before the place are kept for going back to, when they were dealt; a list played in its own
             // order has its earlier songs still to come.
             let kept = if was == Mode::Off { 0 } else { self.queue.at };
-            let over = self.arrange(Some(playing), kept, self.queue.started);
+            if self.arrange(Some(playing), kept, self.queue.started) {
+                said += "; everything here has played this round, so a new one begins";
+            }
             self.fetch_next();
-            over
-        } else if mode != Mode::Off
-            && let Some((list, songs)) = self.listed().filter(|(_, songs)| !songs.is_empty())
-        {
-            self.queue = Queue::new(list, songs);
-            self.playing_rest = self.rest_shown;
-            let over = self.arrange(None, 0, history::now());
-            self.play_at(0);
-            over
-        } else {
-            false
-        };
-        let said = match mode {
-            Mode::Off => "Shuffle off".to_owned(),
-            mode => format!("Shuffling {}", mode.word()),
-        };
-        let said = if over { said + "; everything here has played this round, so a new one begins" } else { said };
+        }
         self.notice = Some((said, Instant::now()));
     }
 
-    /// Puts the queue in the order the shuffle mode asks for, from `first` on, keeping the `kept` songs before the place
-    /// for going back to; with shuffle off, in the list's own order. A round that has to begin anew begins at `now`:
-    /// when the song playing started, or now. Returns whether one did.
+    /// The order the queue plays in: its songs shuffled while shuffle is on, else its albums for Random album, else
+    /// its own.
+    fn order_mode(&self) -> Mode {
+        match (self.settings.shuffle, self.queue.albums) {
+            (true, _) => Mode::Songs,
+            (false, true) => Mode::Albums,
+            (false, false) => Mode::Off,
+        }
+    }
+
+    /// Puts the queue in the order it plays in (see [`Self::order_mode`]), from `first` on, keeping the `kept` songs
+    /// before the place for going back to. A round that has to begin anew begins at `now`: when the song playing
+    /// started, or now. Returns whether one did.
     fn arrange(&mut self, first: Option<u32>, kept: usize, now: i64) -> bool {
-        let mode = self.settings.shuffle;
+        let mode = self.order_mode();
         let queue = &mut self.queue;
         if mode == Mode::Off {
             queue.order = queue.source.clone();

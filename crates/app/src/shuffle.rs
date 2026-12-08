@@ -5,8 +5,8 @@
 //! between runs. wax remembers when each list's round began, and a song played since then, from that list or any
 //! other, waits until the round is over; once everything has had its turn, a new round begins.
 //!
-//! It shuffles songs, one at a time, never the same artist twice running where the list allows it; albums, each
-//! played through; or artists, all of one artist's songs in a random order before the next artist's.
+//! It shuffles songs, one at a time, never the same artist twice running where the list allows it; or albums, each
+//! played through, for Random album.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher};
@@ -16,32 +16,24 @@ use serde::{Deserialize, Serialize};
 use wax_core::Library;
 use wax_core::library::fold;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
+/// The order a list plays in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
-    #[default]
+    /// Its own.
     Off,
+    /// Its songs shuffled: the shuffle button.
     Songs,
+    /// Its albums shuffled, each played through: Random album.
     Albums,
-    Artists,
 }
 
 impl Mode {
-    const ALL: [Mode; 4] = [Mode::Off, Mode::Songs, Mode::Albums, Mode::Artists];
-
-    /// The mode `steps` along, going round.
-    pub fn step(self, steps: isize) -> Mode {
-        let at = Self::ALL.iter().position(|&mode| mode == self).unwrap_or(0) as isize;
-        Self::ALL[(at + steps).rem_euclid(Self::ALL.len() as isize) as usize]
-    }
-
-    /// What it shuffles, in a word; empty when off.
+    /// What it shuffles, in a word, as the rounds kept are named; empty when off.
     pub fn word(self) -> &'static str {
         match self {
             Mode::Off => "",
             Mode::Songs => "songs",
             Mode::Albums => "albums",
-            Mode::Artists => "artists",
         }
     }
 }
@@ -186,24 +178,6 @@ pub fn deal(lib: &Library, mode: Mode, first: Option<u32>, pool: &[u32], heard: 
             dice.shuffle(&mut albums);
             for mut songs in albums {
                 songs.sort_unstable_by_key(place);
-                fresh += songs.len();
-                order.extend(songs);
-            }
-        }
-        Mode::Artists => {
-            let (mut artists, index) = groups(others.filter(|&song| !heard(song)), |song| artist(lib, song));
-            if let Some(first) = first
-                && let Some(&own) = index.get(&artist(lib, first))
-            {
-                let mut rest = std::mem::take(&mut artists[own]);
-                dice.shuffle(&mut rest);
-                fresh += rest.len();
-                order.extend(rest);
-            }
-            artists.retain(|songs| !songs.is_empty());
-            dice.shuffle(&mut artists);
-            for mut songs in artists {
-                dice.shuffle(&mut songs);
                 fresh += songs.len();
                 order.extend(songs);
             }
@@ -399,14 +373,20 @@ mod tests {
     }
 
     #[test]
-    fn artists_come_one_at_a_time() {
-        let lib = library(3, 6, 3);
-        let by = |song: u32| artist(&lib, song);
-        let dealt = deal(&lib, Mode::Artists, Some(0), &all(&lib), |_| false, &mut Dice::seeded(9));
-        assert_eq!(dealt.order.len(), lib.len());
-        let changes = dealt.order.windows(2).filter(|pair| by(pair[0]) != by(pair[1])).count();
-        assert_eq!(changes, 2, "three artists, so two changes of artist");
-        assert_eq!(by(dealt.order[1]), by(0), "the chosen song's artist goes on");
+    fn a_random_album_is_any_one_as_likely_as_another_and_plays_from_its_first_track() {
+        let lib = library(5, 5, 3);
+        let mut dice = Dice::seeded(13);
+        let mut led = [0u32; 5];
+        let deals = 10_000;
+        for _ in 0..deals {
+            let dealt = deal(&lib, Mode::Albums, None, &all(&lib), |_| false, &mut dice);
+            assert_eq!(lib.tracks[dealt.order[0] as usize].track, 1, "from its first track");
+            led[lib.album_of[dealt.order[0] as usize] as usize] += 1;
+        }
+        // Each album leads a fifth of the deals: 2000, give or take what chance alone gives (about 40).
+        for (album, &n) in led.iter().enumerate() {
+            assert!((1800..=2200).contains(&n), "album {album} came first in {n} of {deals} deals");
+        }
     }
 
     #[test]
@@ -438,12 +418,5 @@ mod tests {
         assert_eq!(again.began("songs:library", 900), 100);
         assert_eq!(again.began("albums:liked", 900), 300);
         let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn the_button_goes_round_the_modes() {
-        assert_eq!(Mode::Off.step(1), Mode::Songs);
-        assert_eq!(Mode::Artists.step(1), Mode::Off);
-        assert_eq!(Mode::Off.step(-1), Mode::Artists);
     }
 }

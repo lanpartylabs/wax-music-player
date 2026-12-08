@@ -16,9 +16,9 @@ use crate::list::{ShelfView, Shelves};
 pub(super) const ARTIST_ROW: f32 = 52.0;
 const ROW_THUMB: f32 = 38.0;
 /// Lines the list up with the covers of the album grid.
-const PAD: f32 = 26.0;
-/// The top of an artist's page, above their records: their name and what the library holds of theirs.
-pub(super) const PAGE_HEADER: f32 = 104.0;
+pub(super) const PAD: f32 = 26.0;
+/// The top of an artist's page, above their records: their name, what the library holds of theirs, Play and Shuffle.
+pub(super) const PAGE_HEADER: f32 = buttons::HEADER;
 const GROUPS: [&str; 3] = ["Albums", "Singles & EPs", "Appears On"];
 
 /// An artist as the list shows them.
@@ -265,9 +265,9 @@ pub(super) fn paint_page(app: &mut App, p: &Painter, main: Rect) {
     let scroll = page.view.scroll;
 
     let (left, width) = (main.left() + PAD, main.width() - 2.0 * PAD);
-    let top = main.top() + 26.0 - scroll;
+    let top = main.top() - scroll;
     let name = if page.name.is_empty() { "Unknown Artist" } else { &page.name };
-    draw::text(p, pos2(left, top), Align2::LEFT_TOP, width, name, &fonts.big, theme::TEXT);
+    draw::text(p, pos2(left, top + buttons::NAME), Align2::LEFT_TOP, width, name, &fonts.big, theme::TEXT);
     let mut facts = Vec::new();
     for (group, albums) in page.groups.iter().enumerate() {
         let n = albums.len();
@@ -280,7 +280,7 @@ pub(super) fn paint_page(app: &mut App, p: &Painter, main: Rect) {
     }
     facts.push(if page.songs == 1 { "1 song".to_owned() } else { format!("{} songs", count(page.songs)) });
     facts.push(span(page.ms));
-    draw::text(p, pos2(left, top + 44.0), Align2::LEFT_TOP, width, &facts.join("  ·  "), &fonts.body, theme::MUTED);
+    draw::text(p, pos2(left, top + buttons::FACTS), Align2::LEFT_TOP, width, &facts.join("  ·  "), &fonts.body, theme::MUTED);
 
     for (group, title) in GROUPS.iter().enumerate() {
         if let Some(head) = shelves.heading(group, scroll) {

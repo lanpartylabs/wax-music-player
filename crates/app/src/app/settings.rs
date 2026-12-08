@@ -47,8 +47,9 @@ pub struct Settings {
     pub volume: f32,
     /// Whether the sound is off; the slider keeps its place for when it is turned back on.
     pub mute: bool,
-    /// What the shuffle button shuffles, if anything.
-    pub shuffle: crate::shuffle::Mode,
+    /// Whether the songs of a list play in a random order: the shuffle button.
+    #[serde(deserialize_with = "shuffle_on")]
+    pub shuffle: bool,
 }
 
 impl Default for Settings {
@@ -62,7 +63,7 @@ impl Default for Settings {
             album_sort: AlbumOrder::default(),
             volume: 1.0,
             mute: false,
-            shuffle: crate::shuffle::Mode::Off,
+            shuffle: false,
         }
     }
 }
@@ -95,6 +96,21 @@ impl Settings {
             eprintln!("cannot save the settings to {}: {e}", file.display());
         }
     }
+}
+
+/// Shuffle on or off; earlier versions wrote what it shuffled, "off", "songs", "albums" or "artists", which reads as on
+/// for anything but "off".
+fn shuffle_on<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        On(bool),
+        Shuffled(String),
+    }
+    Ok(match Written::deserialize(from)? {
+        Written::On(on) => on,
+        Written::Shuffled(what) => what != "off",
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -454,4 +470,18 @@ fn slider(p: &Painter, rect: Rect, share: f32, lit: bool) {
     p.rect_filled(Rect::from_min_max(pos2(rect.left(), mid - 2.0), pos2(x, mid + 2.0)), 2.0, theme::ACCENT);
     p.circle_filled(pos2(x, mid), 9.0, theme::WELL);
     p.circle_stroke(pos2(x, mid), 9.0, Stroke::new(if lit { 2.0 } else { 1.5 }, if lit { theme::ACCENT } else { theme::FAINT }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn shuffle_as_earlier_versions_wrote_it_reads_as_on_or_off() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).map(|settings| settings.shuffle).ok();
+        assert_eq!(read(r#"{"shuffle": true}"#), Some(true));
+        assert_eq!(read(r#"{"shuffle": "albums", "volume": 0.5}"#), Some(true), "what it shuffled means on");
+        assert_eq!(read(r#"{"shuffle": "off"}"#), Some(false));
+        assert_eq!(read(r#"{"volume": 0.5}"#), Some(false), "off unless asked for");
+    }
 }

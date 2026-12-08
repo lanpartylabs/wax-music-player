@@ -50,7 +50,7 @@ impl App {
     fn songs_under(&self, pos: Pos2, l: &Layout) -> Vec<u32> {
         let tile = self.settings.cover;
         match self.form() {
-            Form::Table => match self.songs.hit(songs_rects(l.main).1, SONG_ROW, pos, self.result.rows.len()) {
+            Form::Table => match self.songs.hit(songs_rects(self.table(l.main)).1, SONG_ROW, pos, self.result.rows.len()) {
                 Some(row) if self.picked.contains(&self.result.rows[row]) => self.chosen(),
                 Some(row) => vec![self.result.rows[row]],
                 None => Vec::new(),

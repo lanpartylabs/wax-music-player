@@ -138,6 +138,14 @@ pub fn shuffle(p: &Painter, center: Pos2, color: Color32) {
     }
 }
 
+/// A die showing three, about 14 across: Random album.
+pub fn die(p: &Painter, center: Pos2, color: Color32) {
+    p.rect_stroke(Rect::from_center_size(center, vec2(14.0, 14.0)), 3.0, Stroke::new(1.5, color), StrokeKind::Inside);
+    for step in [-1.0, 0.0, 1.0] {
+        p.circle_filled(pos2(center.x + step * 3.6, center.y - step * 3.6), 1.5, color);
+    }
+}
+
 pub fn magnifier(p: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.5, color);
     let lens = pos2(center.x - 1.5, center.y - 1.5);

@@ -15,11 +15,11 @@ const CHIP: (f32, f32) = (178.0, 28.0);
 /// The sort chip is wider: its choices are longer.
 const SORT_CHIP: f32 = 208.0;
 /// The narrowest a filter's chip gets, to leave the sort room in a narrow window.
-const MIN_CHIP: f32 = 128.0;
+const MIN_CHIP: f32 = 120.0;
 const CLEAR: f32 = 52.0;
-const GAP: f32 = 10.0;
+pub(super) const GAP: f32 = 10.0;
 /// Lines up with the covers of the grid below.
-const PAD: f32 = 26.0;
+pub(super) const PAD: f32 = 26.0;
 const MENU_ROW: f32 = 26.0;
 /// Rows of a menu shown at once.
 const MENU_ROWS: usize = 12;

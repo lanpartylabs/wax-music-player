@@ -162,7 +162,7 @@ impl App {
     fn songs_at(&mut self, pos: Pos2, l: &Layout) -> Vec<u32> {
         let tile = self.settings.cover;
         match self.form() {
-            Form::Table => match self.songs.hit(songs_rects(l.main).1, SONG_ROW, pos, self.result.rows.len()) {
+            Form::Table => match self.songs.hit(songs_rects(self.table(l.main)).1, SONG_ROW, pos, self.result.rows.len()) {
                 Some(row) => {
                     if !self.picked.contains(&self.result.rows[row]) {
                         self.picked.clear();
@@ -322,7 +322,7 @@ impl App {
         }
         let hit = match self.form() {
             Form::Table => {
-                let (head, rows) = songs_rects(l.main);
+                let (head, rows) = songs_rects(self.table(l.main));
                 let columns = song_columns(head, false);
                 self.songs.hit(rows, SONG_ROW, pos, self.result.rows.len()).filter(|&row| {
                     columns.last().is_some_and(|time| table_heart(time, row_rect(rows, row - self.songs.top, SONG_ROW)).contains(pos))
@@ -542,7 +542,7 @@ impl App {
         let tile = self.settings.cover;
         let (tracks, at) = match self.form() {
             Form::Table => {
-                let rows = songs_rects(l.main).1;
+                let rows = songs_rects(self.table(l.main)).1;
                 let row = row_rect(rows, self.songs.cursor.saturating_sub(self.songs.top), SONG_ROW);
                 (self.chosen(), pos2(rows.left() + 220.0, row.bottom()))
             }

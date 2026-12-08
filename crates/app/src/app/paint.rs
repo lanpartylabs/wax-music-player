@@ -61,7 +61,8 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl-n", "new playlist"),
     ("F2", "sidebar: rename the playlist"),
     ("n  N", "next track, previous track"),
-    ("x  X", "shuffle songs, albums, artists, or not; the other way round"),
+    ("x", "shuffle on, off"),
+    ("r", "Albums: play a random album"),
     ("[  ]", "back, forward ten seconds"),
     ("-  =", "volume down, up"),
     ("m", "sound off, on"),
@@ -101,6 +102,7 @@ pub(super) fn all(app: &mut App, p: &Painter, l: &Layout, screen: Rect) {
     if l.filters.height() > 0.0 {
         filters::paint(app, p, l.filters);
     }
+    buttons::paint(app, p, l);
     sidebar(app, p, l);
     top_bar(app, p, l);
     status(app, p, l);
@@ -125,11 +127,14 @@ fn top_bar(app: &mut App, p: &Painter, l: &Layout) {
     let play = l.play.center();
     draw::skip(p, l.previous.center(), 9.0, -1.0, theme::MUTED);
     draw::skip(p, l.next.center(), 9.0, 1.0, theme::MUTED);
-    // Lit while on, with what it shuffles written under it.
-    let shuffling = app.settings.shuffle.word();
+    // Lit while on, with a dot under it.
     let shuffle = l.shuffle.center();
-    draw::shuffle(p, shuffle, if shuffling.is_empty() { theme::MUTED } else { theme::ACCENT });
-    draw::text(p, pos2(shuffle.x, shuffle.y + 11.0), Align2::CENTER_TOP, 56.0, shuffling, &app.fonts.label, theme::ACCENT);
+    if app.settings.shuffle {
+        draw::shuffle(p, shuffle, theme::ACCENT);
+        p.circle_filled(pos2(shuffle.x, shuffle.y + 12.0), 2.0, theme::ACCENT);
+    } else {
+        draw::shuffle(p, shuffle, theme::MUTED);
+    }
     volume::paint(app, p, l.volume);
     if app.playing.is_some() && !app.paused {
         draw::pause_bars(p, play, 14.0, theme::TEXT);
@@ -538,8 +543,23 @@ fn album_detail(p: &Painter, area: Rect, detail: &Detail, shelf: &mut Shelf, foc
     }
 }
 
+/// The top of a playlist's page: its name, how much it holds, and the buttons under that.
+fn list_header(app: &App, p: &Painter, main: Rect) {
+    let (left, width) = (main.left() + LIST_PAD, main.width() - 2.0 * LIST_PAD);
+    let p = &p.with_clip_rect(main);
+    draw::text(p, pos2(left, main.top() + buttons::NAME), Align2::LEFT_TOP, width, app.label(app.section), &app.fonts.big, theme::TEXT);
+    let songs = app.result.rows.iter().map(|&id| &app.lib.tracks[id as usize]).filter(|track| !track.missing);
+    let (n, ms) = songs.fold((0usize, 0u64), |(n, ms), track| (n + 1, ms + track.dur_ms as u64));
+    let held = if n == 1 { "1 song".to_owned() } else { format!("{} songs", count(n)) };
+    let facts = if n == 0 { held } else { format!("{held}  ·  {}", span(ms)) };
+    draw::text(p, pos2(left, main.top() + buttons::FACTS), Align2::LEFT_TOP, width, &facts, &app.fonts.body, theme::MUTED);
+}
+
 fn songs(app: &App, p: &Painter, l: &Layout) {
-    let (head, rows) = songs_rects(l.main);
+    let (head, rows) = songs_rects(app.table(l.main));
+    if app.listing().is_some() {
+        list_header(app, p, l.main);
+    }
     let columns = song_columns(head, matches!(app.section, Section::Rest(_)));
     let focused = app.focus == Focus::Main;
     let fonts = &app.fonts;
