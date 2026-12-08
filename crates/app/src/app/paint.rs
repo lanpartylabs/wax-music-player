@@ -47,6 +47,7 @@ const HELP: &[(&str, &str)] = &[
     ("Backspace   Alt-←", "back"),
     ("Alt-→", "forward"),
     ("Esc", "leave the album or artist, then clear the search"),
+    ("q", "Up Next: what plays after this; or click what is playing"),
     ("/", "search as you type; Enter acts on the top hit"),
     ("Tab", "switch between sidebar and content"),
     ("g  G", "top, bottom"),
@@ -97,6 +98,7 @@ pub(super) fn all(app: &mut App, p: &Painter, l: &Layout, screen: Rect) {
         Form::Table => songs(app, p, l),
         Form::Settings => settings::paint(app, p, l),
         Form::Archive => archived::paint(app, p, l.main),
+        Form::Queue => upnext::paint(app, p, l.main),
     }
     scroll::paint(app, &p.with_clip_rect(l.main), l);
     nav::paint_toolbar(app, p, l.toolbar);
@@ -367,6 +369,7 @@ fn status(app: &App, p: &Painter, l: &Layout) {
         }
         (Form::Artist, _, Some(page)) => (page.songs, page.ms, page.bytes),
         (Form::Archive, ..) => app.archive_totals(),
+        (Form::Queue, ..) => app.to_come(),
         _ => (app.result.rows.len(), app.result.total_ms, app.result.total_bytes),
     };
     let plural = |n: usize, word: &str| format!("{} {word}{}", count(n), if n == 1 { "" } else { "s" });
@@ -378,6 +381,7 @@ fn status(app: &App, p: &Painter, l: &Layout) {
             let albums = app.archive.entries.len() - artists;
             plural(artists, "artist") + "  ·  " + &plural(albums, "album") + "  ·  "
         }
+        Form::Queue => "To come:  ".to_owned(),
         Form::Table | Form::Settings | Form::Album | Form::Artist => String::new(),
     };
     let summary = format!("{leading}{}  ·  {}  ·  {}", plural(songs, "song"), span(ms), bytes(size));

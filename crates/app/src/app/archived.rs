@@ -46,7 +46,7 @@ pub(super) fn entry_of(place: &Place) -> Option<Entry> {
     match place {
         Place::Artist(name) => Some(Entry::Artist(name.clone())),
         Place::Album(key) => Some(Entry::Album(kept::Album { artist: key.artist.clone(), name: key.name.clone(), release: key.release.clone() })),
-        Place::Section(_) => None,
+        Place::Section(_) | Place::Queue => None,
     }
 }
 

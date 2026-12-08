@@ -34,6 +34,8 @@ pub(super) enum Place {
     Album(AlbumKey),
     /// An artist, by name as the index writes it.
     Artist(String),
+    /// Up Next: the queue.
+    Queue,
 }
 
 /// An album as it is found again in an index read anew: its artist, its name, and its release where the index
@@ -309,6 +311,7 @@ impl App {
             Form::Grid => Spot { cursor: self.albums_grid.cursor, top: 0, scroll: self.albums_grid.scroll },
             Form::Artists => list(&self.artist_list),
             Form::Archive => list(&self.archive_list),
+            Form::Queue => list(&self.up_next),
             Form::Table => list(&self.songs),
             Form::Album => self.album.as_ref().map_or_else(Spot::default, |album| list(&album.list)),
             Form::Artist => self.artist.as_ref().map_or_else(Spot::default, |page| Spot { cursor: page.view.cursor, top: 0, scroll: page.view.scroll }),
@@ -329,6 +332,11 @@ impl App {
             }
             Form::Artists => list(&mut self.artist_list, self.artist_rows.len()),
             Form::Archive => list(&mut self.archive_list, self.archive_rows.len()),
+            Form::Queue => {
+                let spot = if spot == Spot::default() { self.up_next_start() } else { spot };
+                self.up_next.set(spot.cursor, self.queue.order().len());
+                self.up_next.top = spot.top;
+            }
             Form::Table => {
                 list(&mut self.songs, self.result.rows.len());
                 self.picked.clear();

@@ -73,6 +73,7 @@ impl App {
                 Some(row) => self.songs_of_artist(row),
                 None => Vec::new(),
             },
+            Form::Queue => self.up_next_row_at(pos, l.main).and_then(|row| self.queued_song(row)).into_iter().collect(),
             Form::Archive | Form::Settings => Vec::new(),
         }
     }

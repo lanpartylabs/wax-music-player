@@ -128,7 +128,7 @@ impl App {
         match self.form() {
             Form::Grid => true,
             Form::Table | Form::Artists => self.filter_bar || self.filters != Filters::default(),
-            Form::Album | Form::Artist | Form::Archive | Form::Settings => false,
+            Form::Album | Form::Artist | Form::Archive | Form::Queue | Form::Settings => false,
         }
     }
 
@@ -163,7 +163,7 @@ impl App {
 
     /// `f`: brings the bar up and takes the keyboard to it, or hands the keyboard back.
     pub(super) fn filter_pressed(&mut self) {
-        if matches!(self.form(), Form::Settings | Form::Album | Form::Artist | Form::Archive) {
+        if matches!(self.form(), Form::Settings | Form::Album | Form::Artist | Form::Archive | Form::Queue) {
             return;
         }
         if self.focus == Focus::Filters {

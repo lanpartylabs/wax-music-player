@@ -23,6 +23,8 @@ pub(super) struct Queue {
     started: i64,
     /// Whether it plays album by album in a random order with shuffle off: Random album's queue.
     albums: bool,
+    /// What the list is, in words: "Liked Songs", an album's name, an artist's.
+    title: String,
 }
 
 /// A queue known by its songs' files, to be found again in another index.
@@ -33,6 +35,7 @@ pub(super) struct Carried {
     at: usize,
     started: i64,
     albums: bool,
+    title: String,
 }
 
 impl Queue {
@@ -42,12 +45,41 @@ impl Queue {
 
     pub(super) fn carry(&self, lib: &Library) -> Carried {
         let paths = |songs: &[u32]| songs.iter().map(|&id| lib.tracks[id as usize].path.clone()).collect();
-        let (list, at, started, albums) = (self.list.clone(), self.at, self.started, self.albums);
-        Carried { list, source: paths(&self.source), order: paths(&self.order), at, started, albums }
+        let (list, at, started, albums, title) = (self.list.clone(), self.at, self.started, self.albums, self.title.clone());
+        Carried { list, source: paths(&self.source), order: paths(&self.order), at, started, albums, title }
     }
 }
 
 impl Queue {
+    /// The songs in the order they play.
+    pub(super) fn order(&self) -> &[u32] {
+        &self.order
+    }
+
+    /// Where the song playing is in [`Self::order`], or would be.
+    pub(super) fn at(&self) -> usize {
+        self.at
+    }
+
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(super) fn albums(&self) -> bool {
+        self.albums
+    }
+
+    /// Takes the song at `index` of the order out of it, unless it is the one playing.
+    pub(super) fn remove(&mut self, index: usize) {
+        if index == self.at || index >= self.order.len() {
+            return;
+        }
+        self.order.remove(index);
+        if index < self.at {
+            self.at -= 1;
+        }
+    }
+
     /// Leaves out the songs `gone` names from what is still to come; the song playing and those before it stay.
     pub(super) fn forget_upcoming(&mut self, gone: impl Fn(u32) -> bool) {
         let played = (self.at + 1).min(self.order.len());
@@ -71,7 +103,7 @@ impl Carried {
                 order.push(id);
             }
         }
-        Queue { list: self.list, source, order, at, started: self.started, albums: self.albums }
+        Queue { list: self.list, source, order, at, started: self.started, albums: self.albums, title: self.title }
     }
 }
 
@@ -80,7 +112,7 @@ impl App {
     /// and the songs in the order shown, but for those the collection lacks.
     fn listed(&self) -> Option<(String, Vec<u32>)> {
         let lib = &self.lib;
-        if matches!(self.form(), Form::Settings | Form::Archive) {
+        if matches!(self.form(), Form::Settings | Form::Archive | Form::Queue) {
             return None;
         }
         let f = &self.filters;
@@ -113,6 +145,26 @@ impl App {
         Some((format!("{part}{name}"), songs))
     }
 
+    /// The list on screen, in words, as Up Next says where its songs come from.
+    fn listed_title(&self) -> String {
+        let named = match (self.form(), &self.album, &self.artist) {
+            (Form::Album, Some(detail), _) => {
+                let name = &self.lib.albums[detail.album as usize].name;
+                return if name.is_empty() { "Unknown Album".to_owned() } else { name.clone() };
+            }
+            (Form::Artist, _, Some(page)) => return page.name.clone(),
+            _ => self.label(self.section).to_owned(),
+        };
+        if self.search.is_empty() { named } else { format!("{named} matching “{}”", self.search) }
+    }
+
+    /// Plays the song at `index` of the queue's order: a song chosen in Up Next.
+    pub(super) fn play_queued(&mut self, index: usize) {
+        if index < self.queue.order().len() {
+            self.play_at(index);
+        }
+    }
+
     /// Plays a song of what is on screen. The songs listed after it follow; with shuffle on, the list is dealt from it.
     pub(super) fn play(&mut self, track: u32) {
         if self.lib.tracks[track as usize].missing {
@@ -123,7 +175,8 @@ impl App {
             .listed()
             .filter(|(_, songs)| songs.contains(&track))
             .unwrap_or_else(|| (format!("song/{}", self.lib.tracks[track as usize].path), vec![track]));
-        self.start(Queue::new(list, songs), Some(track));
+        let title = if songs.len() == 1 { self.lib.tracks[track as usize].title.clone() } else { self.listed_title() };
+        self.start(Queue { title, ..Queue::new(list, songs) }, Some(track));
     }
 
     /// A page's Play button (`shuffled` false), which plays it from the top with shuffle off, or its Shuffle button,
@@ -131,7 +184,7 @@ impl App {
     pub(super) fn play_page(&mut self, shuffled: bool) {
         self.set_shuffle(shuffled);
         match self.listed().filter(|(_, songs)| !songs.is_empty()) {
-            Some((list, songs)) => self.start(Queue::new(list, songs), None),
+            Some((list, songs)) => self.start(Queue { title: self.listed_title(), ..Queue::new(list, songs) }, None),
             None => self.notice = Some(("Nothing here to play".to_owned(), Instant::now())),
         }
     }
@@ -143,7 +196,7 @@ impl App {
             return;
         };
         self.set_shuffle(false);
-        self.start(Queue { albums: true, ..Queue::new(list, songs) }, None);
+        self.start(Queue { albums: true, title: self.listed_title(), ..Queue::new(list, songs) }, None);
     }
 
     /// Plays `queue`, from `first` or from the top, in the order it asks for.
@@ -298,9 +351,20 @@ mod tests {
 
     #[test]
     fn songs_put_away_leave_what_is_to_come_but_not_what_has_played_or_plays() {
-        let mut queue = Queue { list: String::new(), source: vec![1, 2, 3, 4, 5], order: vec![3, 1, 5, 2, 4], at: 1, started: 0, albums: false };
+        let mut queue = Queue { source: vec![1, 2, 3, 4, 5], order: vec![3, 1, 5, 2, 4], at: 1, ..Queue::default() };
         queue.forget_upcoming(|id| id % 2 == 1);
         assert_eq!(queue.order, [3, 1, 2, 4], "3 has played and 1 plays; 5 is left out");
         assert_eq!((queue.at, queue.source), (1, vec![1, 2, 4]), "the song playing stays in the list it came from");
+    }
+
+    #[test]
+    fn a_song_taken_out_of_up_next_leaves_the_one_playing_where_it_is() {
+        let mut queue = Queue { order: vec![10, 11, 12, 13], at: 2, ..Queue::default() };
+        queue.remove(3);
+        assert_eq!((queue.order(), queue.at()), (&[10, 11, 12][..], 2));
+        queue.remove(0);
+        assert_eq!((queue.order(), queue.at()), (&[11, 12][..], 1), "one played before it is gone, and the place moves with it");
+        queue.remove(1);
+        assert_eq!(queue.order(), [11, 12], "the song playing stays");
     }
 }

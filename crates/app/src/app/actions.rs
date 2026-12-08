@@ -218,6 +218,13 @@ impl App {
                 }
                 Vec::new()
             }
+            Form::Queue => match self.up_next_row_at(pos, l.main) {
+                Some(row) => {
+                    self.up_next.set(row, self.queue.order().len());
+                    self.queued_song(row).into_iter().collect()
+                }
+                None => Vec::new(),
+            },
             Form::Settings => Vec::new(),
         }
     }
@@ -245,6 +252,7 @@ impl App {
             },
             Form::Artists => self.artist_rows.get(self.artist_list.cursor).map(|row| Place::Artist(lib.artists[row.id as usize].clone())).into_iter().collect(),
             Form::Archive => self.archive_rows.get(self.archive_list.cursor).map(|row| archived::place_of(&row.entry)).into_iter().collect(),
+            Form::Queue => self.queued_song(self.up_next.cursor).map_or_else(Vec::new, |id| vec![self.album_of(id), self.artist_of(id)]),
             Form::Table | Form::Settings => Vec::new(),
         };
         places.iter().filter_map(archived::entry_of).collect()
@@ -374,7 +382,7 @@ impl App {
                 }).map(|row| self.result.rows[row])
             }
             Form::Album => self.album.as_ref().and_then(|album| Self::track_heart_hit(album, l.main, pos)),
-            Form::Grid | Form::Artists | Form::Artist | Form::Archive | Form::Settings => None,
+            Form::Grid | Form::Artists | Form::Artist | Form::Archive | Form::Queue | Form::Settings => None,
         };
         match hit.filter(|&id| !self.lib.tracks[id as usize].missing) {
             Some(id) => {
@@ -626,6 +634,11 @@ impl App {
                 let rows = archived::rows_area(l.main);
                 let row = row_rect(rows, self.archive_list.cursor.saturating_sub(self.archive_list.top), archived::ROW);
                 (Vec::new(), pos2(rows.left() + 220.0, row.bottom()))
+            }
+            Form::Queue => {
+                let rows = upnext::rows_rect(l.main);
+                let row = row_rect(rows, self.up_next.cursor.saturating_sub(self.up_next.top), upnext::ROW);
+                (self.queued_song(self.up_next.cursor).into_iter().collect(), pos2(rows.left() + 220.0, row.bottom()))
             }
             Form::Settings => return,
         };

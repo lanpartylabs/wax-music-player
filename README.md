@@ -103,6 +103,7 @@ The icon shows from your next login, or at once on most desktops.
 | `Backspace` `Alt-←` | back; or the arrows above the content, or the mouse's back button |
 | `Alt-→` | forward |
 | `Esc` | leave the album or artist, then clear the search |
+| `q` | Up Next: what plays after this; or click what is playing |
 | `/` | search as you type; Enter acts on the top hit |
 | `Tab` | switch between the sidebar and the content |
 | `g` `G` | top, bottom |

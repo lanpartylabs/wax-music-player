@@ -23,6 +23,8 @@ pub(super) enum Target {
     Songs,
     /// The Archive's rows.
     Archive,
+    /// Up Next's rows.
+    Queue,
 }
 
 /// A scrollbar held by the pointer: what it moves, and how far below the thumb's top it was taken hold of.
@@ -108,6 +110,10 @@ impl App {
                 let rows = archived::rows_area(l.main);
                 add(Target::Archive, Rect::from_min_max(pos2(l.main.left(), rows.top()), l.main.max), of_list(&self.archive_list, self.archive_rows.len()));
             }
+            Form::Queue => {
+                let rows = upnext::rows_rect(l.main);
+                add(Target::Queue, Rect::from_min_max(pos2(l.main.left(), rows.top()), l.main.max), of_list(&self.up_next, self.queue.order().len()));
+            }
             Form::Settings => {}
         }
         bars
@@ -150,6 +156,7 @@ impl App {
             Target::ArtistList => self.artist_list.top = row,
             Target::Songs => self.songs.top = row,
             Target::Archive => self.archive_list.top = row,
+            Target::Queue => self.up_next.top = row,
         }
     }
 }

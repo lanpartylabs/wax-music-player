@@ -15,6 +15,7 @@ mod queue;
 mod scanning;
 mod scroll;
 mod settings;
+mod upnext;
 mod volume;
 
 use std::collections::{HashMap, HashSet};
@@ -97,6 +98,8 @@ enum Form {
     Artist,
     /// The artists and albums in the archive.
     Archive,
+    /// Up Next: the queue.
+    Queue,
 }
 
 /// The states of unfinished files the developer view knows, in the order it
@@ -607,6 +610,8 @@ pub struct App {
     archive: Archive,
     archive_rows: Vec<archived::ArchiveRow>,
     archive_list: List,
+    /// Up Next's cursor and rows.
+    up_next: List,
     /// The album page on screen.
     album: Option<Detail>,
     /// The artist page on screen.
@@ -727,6 +732,7 @@ impl App {
             archive: Archive::load(),
             archive_rows: Vec::new(),
             archive_list: List::default(),
+            up_next: List::default(),
             album: None,
             artist: None,
             songs: List::default(),
@@ -855,6 +861,7 @@ impl App {
         match self.place {
             Place::Album(_) => return Form::Album,
             Place::Artist(_) => return Form::Artist,
+            Place::Queue => return Form::Queue,
             Place::Section(_) => {}
         }
         match self.section {
@@ -1110,7 +1117,7 @@ impl App {
         match (&self.place, self.section) {
             // The Archive is searched from the library, which it is out of.
             (_, Section::Settings | Section::Archive) => self.go(Section::Albums),
-            (Place::Album(_) | Place::Artist(_), section) => self.open(Place::Section(section)),
+            (Place::Album(_) | Place::Artist(_) | Place::Queue, section) => self.open(Place::Section(section)),
             (Place::Section(_), _) => {}
         }
     }
@@ -1224,6 +1231,7 @@ impl App {
         } else {
             match key {
                 Key::Q if m.command => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Key::Q => self.open_up_next(),
                 Key::ArrowLeft if m.alt => self.go_back(),
                 Key::ArrowRight if m.alt => self.go_forward(),
                 Key::BrowserBack => self.go_back(),
@@ -1292,6 +1300,7 @@ impl App {
             Form::Artists => self.artist_index_key(key, mv),
             Form::Artist => self.artist_page_key(key, mv),
             Form::Archive => self.archive_key(key, mv),
+            Form::Queue => self.up_next_key(key, mv),
             Form::Table => match (key, mv) {
                 (Key::Enter, _) => self.play_song_cursor(),
                 // A playlist keeps its own order.
@@ -1417,6 +1426,7 @@ impl App {
             }
             Form::Table => self.songs.scroll(-pixels / SONG_ROW, self.result.rows.len()),
             Form::Archive => self.archive_list.scroll(-pixels / archived::ROW, self.archive_rows.len()),
+            Form::Queue => self.up_next.scroll(-pixels / upnext::ROW, self.queue.order().len()),
             Form::Settings => {}
         }
     }
@@ -1453,8 +1463,11 @@ impl App {
         } else if l.display.contains(pos) && pos.y > l.display.bottom() - 12.0 {
             self.seek_to_share(((pos.x - paint::progress_line(l.display).left()) / paint::progress_line(l.display).width()).clamp(0.0, 1.0));
         } else if l.display.contains(pos) {
-            // The song's title, artist and album lead to their pages.
-            self.press_link(pos);
+            // The song's title, artist and album lead to their pages; anywhere else, the display opens Up Next.
+            match self.links.at(pos) {
+                Some(_) => self.press_link(pos),
+                None => self.clicking = Some((Place::Queue, pos)),
+            }
         } else if l.sidebar.contains(pos) {
             if let Some(index) = l.items.iter().position(|item| item.contains(pos)) {
                 self.go(self.sections()[index]);
@@ -1493,6 +1506,7 @@ impl App {
             Form::Artists => self.artist_index_press(pos, l.main),
             Form::Artist => self.artist_page_press(pos, l.main),
             Form::Archive => self.archive_press(pos, l.main),
+            Form::Queue => self.up_next_press(pos, l.main),
             Form::Table => {
                 let (head, rows) = songs_rects(self.table(l.main));
                 if head.contains(pos) {
@@ -1544,6 +1558,12 @@ impl App {
                 let rows = songs_rects(self.table(l.main)).1;
                 self.songs.hit(rows, SONG_ROW, pos, self.result.rows.len()).map(|row| self.result.rows[row])
             }
+            Form::Queue => {
+                if let Some(row) = self.up_next_row_at(pos, l.main) {
+                    self.play_queued(row);
+                }
+                None
+            }
             Form::Grid | Form::Artists | Form::Artist | Form::Archive | Form::Settings => None,
         };
         if let Some(track) = track {
@@ -1573,6 +1593,7 @@ impl App {
             }
             Form::Settings => {}
             Form::Archive => self.archive_list.settle(self.archive_rows.len(), archived::rows_visible(l.main)),
+            Form::Queue => self.up_next.settle(self.queue.order().len(), rows_in(upnext::rows_rect(l.main), upnext::ROW)),
             Form::Table => {
                 let rows = songs_rects(self.table(l.main)).1;
                 self.songs.settle(self.result.rows.len(), rows_in(rows, SONG_ROW));
@@ -1687,7 +1708,7 @@ impl eframe::App for App {
         paint::all(self, ui.painter(), &layout, screen);
         if self.carry.as_ref().is_some_and(carry::Carry::moving) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if self.over_link() || self.pointer.is_some_and(|at| self.button_at(at, &layout).is_some()) {
+        } else if self.over_link() || self.pointer.is_some_and(|at| self.button_at(at, &layout).is_some() || layout.display.contains(at)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         self.art.end_frame();
