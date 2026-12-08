@@ -118,7 +118,7 @@ The icon shows from your next login, or at once on most desktops.
 | `F2` | rename the playlist (in the sidebar) |
 | `Delete` | hide the picked songs from the library; in a playlist, take them out |
 | `n` `N` | next track, previous track |
-| `x` | shuffle on, off; or the button left of the others |
+| `x` | shuffle on, off; or the round button beside the heart, in what is playing |
 | `r` | play a random album, over the albums |
 | `[` `]` | back, forward ten seconds |
 | `-` `=` | volume down, up; or the slider beside the buttons |

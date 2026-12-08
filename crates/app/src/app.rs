@@ -280,7 +280,7 @@ struct Layout {
     sidebar: Rect,
     main: Rect,
     status: Rect,
-    /// The shuffle button, left of the others.
+    /// The shuffle button: a small round one in the now-playing display, beside the heart; zero-sized with the display.
     shuffle: Rect,
     play: Rect,
     previous: Rect,
@@ -319,9 +319,9 @@ impl Layout {
         let filters = if filter_bar { Rect::from_min_max(pos2(toolbar.left() + nav::BUTTONS, toolbar.top()), pos2(right, toolbar.bottom())) } else { Rect::ZERO };
 
         let mid = bar.center().y;
-        let play = Rect::from_center_size(pos2(screen.left() + 128.0, mid), vec2(36.0, 36.0));
+        let play = Rect::from_center_size(pos2(screen.left() + 84.0, mid), vec2(36.0, 36.0));
         let button = |side: f32| Rect::from_center_size(pos2(play.center().x + side * 44.0, mid), vec2(32.0, 32.0));
-        let (shuffle, previous, next) = (button(-2.0), button(-1.0), button(1.0));
+        let (previous, next) = (button(-1.0), button(1.0));
         let search = Rect::from_min_max(pos2(screen.right() - 246.0, mid - 14.0), pos2(screen.right() - 16.0, mid + 14.0));
         // The volume slider gets shorter in a narrow window, and gives way altogether once too short to set.
         let room = search.left() - 24.0 - (next.right() + 20.0);
@@ -336,6 +336,12 @@ impl Layout {
         } else {
             let center = screen.center().x.clamp(left + width / 2.0, right - width / 2.0);
             Rect::from_center_size(pos2(center, mid), vec2(width, 46.0))
+        };
+        let shuffle = if display.width() > 0.0 {
+            let heart = actions::display_heart(display).center();
+            Rect::from_center_size(pos2(heart.x - 28.0, heart.y), vec2(20.0, 20.0))
+        } else {
+            Rect::ZERO
         };
 
         let item = |top: f32| Rect::from_min_size(pos2(sidebar.left() + 8.0, top), vec2(SIDEBAR_WIDTH - 16.0, SIDEBAR_ROW));
@@ -1754,7 +1760,8 @@ mod tests {
         let layout = |width: f32| Layout::new(Rect::from_min_size(Pos2::ZERO, vec2(width, 700.0)), &[Section::Albums, Section::Settings], false, false);
         let wide = layout(1280.0);
         assert!(wide.volume.left() > wide.next.right() && wide.volume.right() < wide.display.left(), "between the buttons and the display");
-        assert!(wide.shuffle.right() < wide.previous.left() && wide.shuffle.left() > 0.0, "shuffle left of the others");
+        assert!(wide.display.contains_rect(wide.shuffle) && wide.shuffle.right() < actions::display_heart(wide.display).left(), "shuffle in the display, left of the heart");
+        assert!(wide.previous.left() > 0.0 && wide.previous.right() < wide.play.left() && wide.play.right() < wide.next.left());
         let narrow = layout(560.0);
         assert!(narrow.volume.width() >= volume::NARROWEST && narrow.volume.right() < narrow.search.left(), "kept, shorter, while the search field leaves room");
         assert_eq!(narrow.display, Rect::ZERO, "the display gives way first");

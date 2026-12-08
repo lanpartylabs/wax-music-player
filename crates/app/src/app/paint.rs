@@ -130,14 +130,6 @@ fn top_bar(app: &mut App, p: &Painter, l: &Layout) {
     let play = l.play.center();
     draw::skip(p, l.previous.center(), 9.0, -1.0, theme::MUTED);
     draw::skip(p, l.next.center(), 9.0, 1.0, theme::MUTED);
-    // Lit while on, with a dot under it.
-    let shuffle = l.shuffle.center();
-    if app.settings.shuffle {
-        draw::shuffle(p, shuffle, theme::ACCENT);
-        p.circle_filled(pos2(shuffle.x, shuffle.y + 12.0), 2.0, theme::ACCENT);
-    } else {
-        draw::shuffle(p, shuffle, theme::MUTED);
-    }
     volume::paint(app, p, l.volume);
     if app.playing.is_some() && !app.paused {
         draw::pause_bars(p, play, 14.0, theme::TEXT);
@@ -191,7 +183,8 @@ fn top_bar(app: &mut App, p: &Painter, l: &Layout) {
                         draw::text(p, pos2(center, display.top() + 6.0), Align2::CENTER_TOP, title_room, &track.title, &app.fonts.strong, theme::TEXT);
                     }
                 }
-                let room = width - 64.0;
+                // Clear of the shuffle button and the heart at the right, and as far in from the left.
+                let room = width - 2.0 * (l.display.right() - l.shuffle.left() + 4.0 - 12.0);
                 if !under.is_empty() {
                     draw::text(p, pos2(center, display.top() + 24.0), Align2::CENTER_TOP, room, &under, &app.fonts.small, ink);
                 } else {
@@ -232,6 +225,20 @@ fn top_bar(app: &mut App, p: &Painter, l: &Layout) {
                 }
             }
             None => draw::note(p, display.center(), 9.0, theme::FAINT),
+        }
+        // Shuffle, a small round button beside the heart: filled while on.
+        if l.shuffle.width() > 0.0 {
+            let (center, radius) = (l.shuffle.center(), l.shuffle.width() / 2.0);
+            let hot = app.pointer.is_some_and(|at| at.distance(center) <= radius);
+            let ink = if app.settings.shuffle {
+                p.circle_filled(center, radius, if hot { theme::ACCENT_DEEP } else { theme::ACCENT });
+                theme::ON_ACCENT
+            } else {
+                p.circle_filled(center, radius, if hot { theme::IDLE } else { theme::WELL });
+                p.circle_stroke(center, radius - 0.5, Stroke::new(1.0, theme::LINE));
+                theme::MUTED
+            };
+            draw::shuffle(p, center, 0.6, ink);
         }
     }
 

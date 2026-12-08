@@ -134,7 +134,7 @@ pub(super) fn paint(app: &App, p: &Painter, l: &Layout) {
         let mid = pos2(rect.center().x - whole / 2.0 + mark / 2.0, rect.center().y);
         match button {
             Button::Play => draw::triangle(p, pos2(mid.x + 1.0, mid.y), 12.0, ink),
-            Button::Shuffle => draw::shuffle(p, mid, ink),
+            Button::Shuffle => draw::shuffle(p, mid, 1.0, ink),
             Button::RandomAlbum => draw::die(p, mid, ink),
             Button::Restore(_) => {}
         }
