@@ -47,6 +47,18 @@ impl Queue {
     }
 }
 
+impl Queue {
+    /// Leaves out the songs `gone` names from what is still to come; the song playing and those before it stay.
+    pub(super) fn forget_upcoming(&mut self, gone: impl Fn(u32) -> bool) {
+        let played = (self.at + 1).min(self.order.len());
+        let mut upcoming = self.order.split_off(played);
+        upcoming.retain(|&id| !gone(id));
+        self.order.extend(upcoming);
+        let playing = self.order.get(self.at).copied();
+        self.source.retain(|&id| Some(id) == playing || !gone(id));
+    }
+}
+
 impl Carried {
     /// The queue in `lib`: songs it does not have drop out, and the place moves with them.
     pub(super) fn find(self, lib: &Library) -> Queue {
@@ -68,7 +80,7 @@ impl App {
     /// and the songs in the order shown, but for those the collection lacks.
     fn listed(&self) -> Option<(String, Vec<u32>)> {
         let lib = &self.lib;
-        if self.form() == Form::Settings {
+        if matches!(self.form(), Form::Settings | Form::Archive) {
             return None;
         }
         let f = &self.filters;
@@ -243,7 +255,7 @@ impl App {
     }
 
     /// Has the song after the one playing fetched, so that it starts without a wait.
-    fn fetch_next(&mut self) {
+    pub(super) fn fetch_next(&mut self) {
         let lib = match &self.shelved {
             Some(other) if self.playing_rest != self.rest_shown => &other.lib,
             _ => &self.lib,
@@ -277,5 +289,18 @@ impl App {
         if let Some(&track) = self.result.rows.get(self.songs.cursor) {
             self.play(track);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Queue;
+
+    #[test]
+    fn songs_put_away_leave_what_is_to_come_but_not_what_has_played_or_plays() {
+        let mut queue = Queue { list: String::new(), source: vec![1, 2, 3, 4, 5], order: vec![3, 1, 5, 2, 4], at: 1, started: 0, albums: false };
+        queue.forget_upcoming(|id| id % 2 == 1);
+        assert_eq!(queue.order, [3, 1, 2, 4], "3 has played and 1 plays; 5 is left out");
+        assert_eq!((queue.at, queue.source), (1, vec![1, 2, 4]), "the song playing stays in the list it came from");
     }
 }

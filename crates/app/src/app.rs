@@ -4,6 +4,7 @@
 //! press is a plain state change followed by one sub-millisecond query.
 
 mod actions;
+mod archived;
 mod artists;
 mod buttons;
 mod carry;
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use wax_core::index::read_index_file;
 use wax_core::{Column, Library, Query, View};
 
+use crate::archive::{Archive, Entry};
 use crate::art::Art;
 use crate::devtools::Script;
 use crate::discard;
@@ -66,6 +68,8 @@ enum Section {
     Albums,
     Artists,
     Songs,
+    /// The artists and albums put out of the way.
+    Archive,
     /// The songs liked, the latest first.
     Liked,
     /// A playlist, by its id in the store.
@@ -91,6 +95,8 @@ enum Form {
     Album,
     /// An artist's page.
     Artist,
+    /// The artists and albums in the archive.
+    Archive,
 }
 
 /// The states of unfinished files the developer view knows, in the order it
@@ -420,10 +426,10 @@ fn detail_rects(area: Rect) -> DetailRects {
     DetailRects { cover, heading, rows }
 }
 
-/// The tracks of an album in disc and track order; with `state`, only those in that state.
-fn album_tracks(lib: &Library, album: u32, state: Option<u32>) -> Vec<u32> {
+/// The tracks of an album in disc and track order, of those `keep` keeps to (see [`App::keep_to`]).
+fn album_tracks(lib: &Library, album: u32, keep: &Query) -> Vec<u32> {
     // Sorting by album is constant here, which leaves disc and track order.
-    lib.view(&Query { album: Some(album), state, ..Query::default() }, Column::Album, false).rows
+    lib.view(&Query { album: Some(album), ..keep.clone() }, Column::Album, false).rows
 }
 
 /// "Single" or "EP" for an album that is one; None for anything else.
@@ -447,9 +453,9 @@ fn rows_in(area: Rect, height: f32) -> usize {
 }
 
 impl Detail {
-    /// `state` keeps to the tracks in that state where the grid shows only those.
-    fn open(lib: &Library, album: u32, state: Option<u32>) -> Self {
-        let tracks = album_tracks(lib, album, state);
+    /// `keep` keeps to the tracks in a state where the grid shows only those, and to the archive's or the rest.
+    fn open(lib: &Library, album: u32, keep: &Query) -> Self {
+        let tracks = album_tracks(lib, album, keep);
         let discs = |t: &u32| lib.tracks[*t as usize].disc;
         let several = tracks.first().is_some_and(|first| tracks.iter().any(|t| discs(t) != discs(first)));
         let mut lines = Vec::with_capacity(tracks.len());
@@ -597,6 +603,10 @@ pub struct App {
     /// The artists the Artists list shows, and its cursor.
     artist_rows: Vec<ArtistRow>,
     artist_list: List,
+    /// The artists and albums put out of the way, and the Archive's rows of them.
+    archive: Archive,
+    archive_rows: Vec<archived::ArchiveRow>,
+    archive_list: List,
     /// The album page on screen.
     album: Option<Detail>,
     /// The artist page on screen.
@@ -714,6 +724,9 @@ impl App {
             albums_grid: Grid::default(),
             artist_rows: Vec::new(),
             artist_list: List::default(),
+            archive: Archive::load(),
+            archive_rows: Vec::new(),
+            archive_list: List::default(),
             album: None,
             artist: None,
             songs: List::default(),
@@ -809,7 +822,7 @@ impl App {
 
     /// The sections of the sidebar, top to bottom.
     fn sections(&self) -> Vec<Section> {
-        let mut sections = vec![Section::Albums, Section::Artists, Section::Songs, Section::Liked];
+        let mut sections = vec![Section::Albums, Section::Artists, Section::Songs, Section::Archive, Section::Liked];
         sections.extend(self.store.playlists.iter().map(|playlist| Section::Playlist(playlist.id)));
         sections.push(Section::NewPlaylist);
         if self.settings.developer {
@@ -824,6 +837,7 @@ impl App {
             Section::Albums => "Albums",
             Section::Artists => "Artists",
             Section::Songs => "Songs",
+            Section::Archive => "Archive",
             Section::Liked => "Liked Songs",
             Section::Playlist(id) => self.store.playlist(id).map_or("", |playlist| &playlist.name),
             Section::NewPlaylist => "New Playlist",
@@ -849,6 +863,7 @@ impl App {
             Section::Songs | Section::Liked | Section::Playlist(_) | Section::NewPlaylist => Form::Table,
             Section::Rest(id) if self.rest.iter().any(|state| state.id == id && state.albums) => Form::Grid,
             Section::Rest(_) => Form::Table,
+            Section::Archive => Form::Archive,
             Section::Settings => Form::Settings,
         }
     }
@@ -868,8 +883,8 @@ impl App {
             return;
         }
         let crossing = matches!(section, Section::Rest(_)) || matches!(self.section, Section::Rest(_));
-        // A playlist lists its own songs; the other sections share one search.
-        let listing = |section: Section| matches!(section, Section::Liked | Section::Playlist(_));
+        // A playlist lists its own songs, and the Archive the archive's; the other sections share one search.
+        let listing = |section: Section| matches!(section, Section::Liked | Section::Playlist(_) | Section::Archive);
         let relist = crossing || listing(section) || listing(self.section);
         self.section = section;
         if crossing {
@@ -903,6 +918,17 @@ impl App {
         }
     }
 
+    /// Whether the section on screen is the Archive, whose pages show the archive's songs in place of the rest.
+    fn in_archive(&self) -> bool {
+        self.section == Section::Archive
+    }
+
+    /// What every list on screen keeps to, search and filters aside: the state shown of the unfinished part, and the
+    /// archive's songs or the rest.
+    fn keep_to(&self) -> Query {
+        Query { state: self.state(), archived: self.in_archive(), ..Query::default() }
+    }
+
     /// The track playing, if it is in the index on screen.
     fn playing_here(&self) -> Option<u32> {
         self.playing.filter(|_| self.playing_rest == self.rest_shown)
@@ -920,7 +946,7 @@ impl App {
             sound: self.filters.sound,
             decade: self.filters.decade,
             genre: id(&self.lib.genres, &self.filters.genre),
-            ..Query::default()
+            ..self.keep_to()
         }
     }
 
@@ -989,7 +1015,7 @@ impl App {
     /// The songs of an album the collection holds, in the order they play; of the unfinished part, those in the state
     /// on screen.
     fn held_tracks(&self, album: u32) -> Vec<u32> {
-        album_tracks(&self.lib, album, self.state()).into_iter().filter(|&id| !self.lib.tracks[id as usize].missing).collect()
+        album_tracks(&self.lib, album, &self.keep_to()).into_iter().filter(|&id| !self.lib.tracks[id as usize].missing).collect()
     }
 
     /// Picks every row from the anchor to `row`.
@@ -1082,7 +1108,8 @@ impl App {
         self.searching = true;
         self.focus = Focus::Main;
         match (&self.place, self.section) {
-            (_, Section::Settings) => self.go(Section::Albums),
+            // The Archive is searched from the library, which it is out of.
+            (_, Section::Settings | Section::Archive) => self.go(Section::Albums),
             (Place::Album(_) | Place::Artist(_), section) => self.open(Place::Section(section)),
             (Place::Section(_), _) => {}
         }
@@ -1264,6 +1291,7 @@ impl App {
             Form::Album => self.album_page_key(key, m, mv),
             Form::Artists => self.artist_index_key(key, mv),
             Form::Artist => self.artist_page_key(key, mv),
+            Form::Archive => self.archive_key(key, mv),
             Form::Table => match (key, mv) {
                 (Key::Enter, _) => self.play_song_cursor(),
                 // A playlist keeps its own order.
@@ -1388,6 +1416,7 @@ impl App {
                 }
             }
             Form::Table => self.songs.scroll(-pixels / SONG_ROW, self.result.rows.len()),
+            Form::Archive => self.archive_list.scroll(-pixels / archived::ROW, self.archive_rows.len()),
             Form::Settings => {}
         }
     }
@@ -1463,6 +1492,7 @@ impl App {
             }
             Form::Artists => self.artist_index_press(pos, l.main),
             Form::Artist => self.artist_page_press(pos, l.main),
+            Form::Archive => self.archive_press(pos, l.main),
             Form::Table => {
                 let (head, rows) = songs_rects(self.table(l.main));
                 if head.contains(pos) {
@@ -1514,7 +1544,7 @@ impl App {
                 let rows = songs_rects(self.table(l.main)).1;
                 self.songs.hit(rows, SONG_ROW, pos, self.result.rows.len()).map(|row| self.result.rows[row])
             }
-            Form::Grid | Form::Artists | Form::Artist | Form::Settings => None,
+            Form::Grid | Form::Artists | Form::Artist | Form::Archive | Form::Settings => None,
         };
         if let Some(track) = track {
             self.play(track);
@@ -1542,6 +1572,7 @@ impl App {
                 }
             }
             Form::Settings => {}
+            Form::Archive => self.archive_list.settle(self.archive_rows.len(), archived::rows_visible(l.main)),
             Form::Table => {
                 let rows = songs_rects(self.table(l.main)).1;
                 self.songs.settle(self.result.rows.len(), rows_in(rows, SONG_ROW));
@@ -1778,7 +1809,7 @@ mod tests {
     #[test]
     fn tracks_of_an_album_page_are_picked_by_shift_and_ctrl_and_a_press_on_them_keeps_them_for_a_drag() {
         let lib = Library::new((1..=5).map(|n| track("Five", n, 5)).collect());
-        let mut detail = Detail::open(&lib, 0, None);
+        let mut detail = Detail::open(&lib, 0, &Query::default());
         let (plain, shift, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
         assert_eq!(detail.chosen(), [detail.tracks[0]], "nothing picked: the track under the cursor");
         assert_eq!(detail.click(2, shift), None);
@@ -1804,7 +1835,7 @@ mod tests {
             t.disc = 1;
         }
         let lib = Library::new(tracks);
-        let open = |name: &str| Detail::open(&lib, lib.albums.iter().position(|a| a.name == name).unwrap() as u32, None);
+        let open = |name: &str| Detail::open(&lib, lib.albums.iter().position(|a| a.name == name).unwrap() as u32, &Query::default());
         let mut detail = open("Single");
         let headings: Vec<&str> = detail.lines.iter().filter_map(|line| if let Line::Disc(name) = line { Some(name.as_str()) } else { None }).collect();
         assert_eq!(headings, ["CD · SKINT 100CDP", "Disc 2"]);

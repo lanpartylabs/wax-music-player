@@ -73,7 +73,7 @@ impl App {
                 Some(row) => self.songs_of_artist(row),
                 None => Vec::new(),
             },
-            Form::Settings => Vec::new(),
+            Form::Archive | Form::Settings => Vec::new(),
         }
     }
 

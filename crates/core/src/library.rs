@@ -95,6 +95,8 @@ pub struct Query {
     pub genre: Option<u32>,
     pub artist: Option<u32>,
     pub album: Option<u32>,
+    /// The tracks of the archive (see [`Library::set_archived`]) in place of the rest.
+    pub archived: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -146,6 +148,8 @@ pub struct Library {
     /// Position of each track in artist / album / disc / track order, used to break sort ties.
     natural: Vec<u32>,
     ranks: [Vec<u32>; Column::ALL.len()],
+    /// Tracks put out of the way: a query finds them only when it asks for the archive, and then finds only them.
+    archived: Vec<bool>,
 }
 
 impl Library {
@@ -245,6 +249,7 @@ impl Library {
             hay_off,
             natural,
             ranks,
+            archived: vec![false; n],
         }
     }
 
@@ -254,6 +259,17 @@ impl Library {
 
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
+    }
+
+    /// Puts the tracks flagged in the archive, one flag a track, and every other track out of it.
+    pub fn set_archived(&mut self, flags: Vec<bool>) {
+        debug_assert_eq!(flags.len(), self.len());
+        self.archived = flags;
+        self.archived.resize(self.len(), false);
+    }
+
+    pub fn is_archived(&self, track: u32) -> bool {
+        self.archived.get(track as usize).copied().unwrap_or(false)
     }
 
     /// Where a track stands in artist / album / disc / track order: an album's tracks sorted by it play as the
@@ -275,7 +291,7 @@ impl Library {
         let mut view = View::default();
 
         for i in 0..n {
-            if text_match.as_ref().is_some_and(|mask| !mask[i]) {
+            if text_match.as_ref().is_some_and(|mask| !mask[i]) || self.archived[i] != q.archived {
                 continue;
             }
             let track = &self.tracks[i];
@@ -529,6 +545,22 @@ mod tests {
         assert_eq!(opened.total_ms, 180_000);
         let searched = lib.view(&Query { text: "kettle".into(), ..Query::default() }, Column::Artist, false);
         assert!(searched.rows.is_empty());
+    }
+
+    #[test]
+    fn the_archive_is_found_only_when_asked_for_and_then_alone() {
+        let mut lib = sample();
+        let owls: Vec<bool> = lib.tracks.iter().map(|t| t.artist == "The Night Owls").collect();
+        lib.set_archived(owls);
+        let rest = lib.view(&Query::default(), Column::Artist, false);
+        assert_eq!(titles(&lib, &rest), ["Halfway Lantern", "Stay Up 2 Late", "Easy As...", "Hvítur Snjór", "untagged"]);
+        assert!(rest.artists.iter().all(|f| lib.artists[f.id as usize] != "The Night Owls"), "nor counted among the artists");
+        let searched = lib.view(&Query { text: "light".into(), ..Query::default() }, Column::Artist, false);
+        assert!(searched.rows.is_empty(), "nor found by a search");
+        let archive = lib.view(&Query { archived: true, ..Query::default() }, Column::Artist, false);
+        assert_eq!(titles(&lib, &archive), ["First Light", "Brightwater Steps"]);
+        lib.set_archived(vec![false; lib.len()]);
+        assert_eq!(lib.view(&Query::default(), Column::Artist, false).rows.len(), lib.len(), "back again");
     }
 
     #[test]

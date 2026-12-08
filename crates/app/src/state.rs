@@ -1,5 +1,5 @@
-//! Where wax keeps what it learns as it is used: the playlists, the songs dropped, what has been played and where each
-//! shuffle stands. That is `$XDG_STATE_HOME/wax`, else `~/.local/state/wax`; the library's own files, which a new
+//! Where wax keeps what it learns as it is used: the playlists, the songs dropped, the archive, what has been played and
+//! where each shuffle stands. That is `$XDG_STATE_HOME/wax`, else `~/.local/state/wax`; the library's own files, which a new
 //! catalogue overwrites, are kept elsewhere.
 
 use std::path::PathBuf;

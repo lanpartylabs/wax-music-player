@@ -72,6 +72,12 @@ impl ArtistPage {
 }
 
 /// The list's rows, inset to line up with the grids.
+/// An artist's id in `lib`, by their name as written, else as written in other capitals.
+pub(super) fn artist_id(lib: &Library, name: &str) -> Option<u32> {
+    let found = lib.artists.iter().position(|a| a == name).or_else(|| lib.artists.iter().position(|a| a.eq_ignore_ascii_case(name)));
+    found.map(|i| i as u32)
+}
+
 pub(super) fn index_rows(main: Rect) -> Rect {
     Rect::from_min_max(pos2(main.left() + PAD - 10.0, main.top() + 10.0), pos2(main.right() - PAD + 10.0, main.bottom()))
 }
@@ -96,12 +102,12 @@ impl App {
 
     /// An artist's page, of what the index on screen holds of theirs; None when it holds nothing of theirs.
     pub(super) fn artist_page(&self, name: &str) -> Option<ArtistPage> {
-        let (lib, state) = (&self.lib, self.state());
-        let own = lib.artists.iter().position(|a| a == name).or_else(|| lib.artists.iter().position(|a| a.eq_ignore_ascii_case(name))).map(|i| i as u32);
+        let (lib, state, archived) = (&self.lib, self.state(), self.in_archive());
+        let own = artist_id(lib, name);
         let mut groups: [Vec<u32>; 3] = Default::default();
         let (mut seen, mut songs, mut ms, mut bytes) = (HashSet::new(), 0, 0, 0);
         for (i, track) in lib.tracks.iter().enumerate() {
-            if track.missing || state.is_some_and(|s| s != lib.state_of[i]) {
+            if track.missing || state.is_some_and(|s| s != lib.state_of[i]) || lib.is_archived(i as u32) != archived {
                 continue;
             }
             let theirs = own == Some(lib.artist_of[i]);
@@ -139,7 +145,7 @@ impl App {
         let mut songs = Vec::with_capacity(page.songs);
         for (group, albums) in page.groups.iter().enumerate() {
             for &album in albums {
-                let tracks = album_tracks(&self.lib, album, self.state());
+                let tracks = album_tracks(&self.lib, album, &self.keep_to());
                 songs.extend(tracks.into_iter().filter(|&id| {
                     let track = &self.lib.tracks[id as usize];
                     !track.missing && (group < 2 || nav::credits(&track.artist, &page.name))

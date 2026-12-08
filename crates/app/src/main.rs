@@ -1,6 +1,7 @@
 //! wax: a keyboard-first music player.
 
 mod app;
+mod archive;
 mod art;
 mod devtools;
 mod discard;

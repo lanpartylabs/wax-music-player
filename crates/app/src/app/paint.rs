@@ -57,7 +57,7 @@ const HELP: &[(&str, &str)] = &[
     ("Shift-↑ ↓   Ctrl-a", "Songs and albums: pick several, pick all; drag them onto a playlist"),
     ("Delete", "Songs: drop what is picked from the library; in a playlist, take it out"),
     ("Shift-L", "like or unlike the song, or the song playing"),
-    ("p", "add to a playlist, and more; in the sidebar, rename or delete it"),
+    ("p", "add to a playlist, archive the album or artist, and more; in the sidebar, rename or delete it"),
     ("Ctrl-n", "new playlist"),
     ("F2", "sidebar: rename the playlist"),
     ("n  N", "next track, previous track"),
@@ -96,6 +96,7 @@ pub(super) fn all(app: &mut App, p: &Painter, l: &Layout, screen: Rect) {
         Form::Artist => artists::paint_page(app, p, l.main),
         Form::Table => songs(app, p, l),
         Form::Settings => settings::paint(app, p, l),
+        Form::Archive => archived::paint(app, p, l.main),
     }
     scroll::paint(app, &p.with_clip_rect(l.main), l);
     nav::paint_toolbar(app, p, l.toolbar);
@@ -150,8 +151,9 @@ fn top_bar(app: &mut App, p: &Painter, l: &Layout) {
         // album's page and the artist's when it is of the index on screen.
         let here = app.playing_rest == app.rest_shown;
         let id = app.playing.unwrap_or_default();
+        // A song of the archive leads there only from the Archive.
         let (to_album, to_artist) = match app.playing {
-            Some(_) if here => (Some(app.album_of(id)), Some(app.artist_of(id))),
+            Some(_) if here && app.lib.is_archived(id) == app.in_archive() => (Some(app.album_of(id)), Some(app.artist_of(id))),
             _ => (None, None),
         };
         let (lib, art) = match &mut app.shelved {
@@ -300,6 +302,7 @@ fn sidebar(app: &App, p: &Painter, l: &Layout) {
             Section::Rest(id) => app.rest.iter().find(|state| state.id == id).map_or(String::new(), |state| count(state.tracks as usize)),
             Section::Liked => app.counts.get(&0).map_or(String::new(), |&n| count(n)),
             Section::Playlist(id) => app.counts.get(&id).map_or(String::new(), |&n| count(n)),
+            Section::Archive if !app.archive.entries.is_empty() => count(app.archive.entries.len()),
             _ => String::new(),
         };
         let counted = draw::text(p, pos2(item.right() - 10.0, mid), Align2::RIGHT_CENTER, 60.0, &files, &app.fonts.small, if active { ink } else { theme::FAINT });
@@ -322,6 +325,12 @@ fn section_icon(p: &Painter, section: Section, center: Pos2, color: Color32) {
             p.rect_filled(Rect::from_center_size(pos2(center.x, center.y + 4.5), vec2(12.0, 5.0)), 2.5, color);
         }
         Section::Songs => draw::note(p, center, 5.5, color),
+        // A box with its lid on.
+        Section::Archive => {
+            p.rect_stroke(Rect::from_center_size(pos2(center.x, center.y - 4.0), vec2(14.0, 4.0)), 1.0, stroke, StrokeKind::Inside);
+            p.rect_stroke(Rect::from_min_max(pos2(center.x - 6.0, center.y - 2.0), pos2(center.x + 6.0, center.y + 6.5)), 1.5, stroke, StrokeKind::Inside);
+            p.line_segment([pos2(center.x - 2.0, center.y + 1.0), pos2(center.x + 2.0, center.y + 1.0)], stroke);
+        }
         Section::Liked => draw::heart(p, center, 13.0, color, false),
         // Three lines, a list.
         Section::Playlist(_) => {
@@ -357,12 +366,18 @@ fn status(app: &App, p: &Painter, l: &Layout) {
             held.fold((0, 0, 0), |(n, ms, size), track| (n + 1, ms + u64::from(track.dur_ms), size + track.size))
         }
         (Form::Artist, _, Some(page)) => (page.songs, page.ms, page.bytes),
+        (Form::Archive, ..) => app.archive_totals(),
         _ => (app.result.rows.len(), app.result.total_ms, app.result.total_bytes),
     };
     let plural = |n: usize, word: &str| format!("{} {word}{}", count(n), if n == 1 { "" } else { "s" });
     let leading = match app.form() {
         Form::Grid => plural(app.albums.len(), "album") + "  ·  ",
         Form::Artists => plural(app.artist_rows.len(), "artist") + "  ·  ",
+        Form::Archive => {
+            let artists = app.archive.entries.iter().filter(|entry| matches!(entry, Entry::Artist(_))).count();
+            let albums = app.archive.entries.len() - artists;
+            plural(artists, "artist") + "  ·  " + &plural(albums, "album") + "  ·  "
+        }
         Form::Table | Form::Settings | Form::Album | Form::Artist => String::new(),
     };
     let summary = format!("{leading}{}  ·  {}  ·  {}", plural(songs, "song"), span(ms), bytes(size));

@@ -1,5 +1,5 @@
-//! The buttons that start music from a page: Play and Shuffle on an album's page, under its cover, and at the top of an
-//! artist's page and a playlist's; Random album at the right end of the toolbar over the albums.
+//! The buttons of a page: Play and Shuffle on an album's page, under its cover, and at the top of an artist's page and a
+//! playlist's; Random album at the right end of the toolbar over the albums; Restore on each row of the Archive.
 
 use eframe::egui::{Align2, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
@@ -11,6 +11,8 @@ pub(super) enum Button {
     Play,
     Shuffle,
     RandomAlbum,
+    /// Brings the Archive's row back into the library.
+    Restore(usize),
 }
 
 impl Button {
@@ -19,6 +21,7 @@ impl Button {
             Button::Play => "Play",
             Button::Shuffle => "Shuffle",
             Button::RandomAlbum => "Random album",
+            Button::Restore(_) => "Restore",
         }
     }
 }
@@ -73,6 +76,10 @@ impl App {
             }
             Form::Artist => self.artist.as_ref().map(|page| header_pair(l.main.left() + artists::PAD, l.main.top() - page.view.scroll)),
             Form::Table if self.listing().is_some() => Some(header_pair(l.main.left() + LIST_PAD, l.main.top())),
+            Form::Archive => {
+                shown.extend(self.restore_buttons(l.main));
+                None
+            }
             _ => None,
         };
         shown.extend(pair.into_iter().flatten().filter(|(_, rect)| rect.intersects(l.main)));
@@ -91,6 +98,11 @@ impl App {
             Button::Play => self.play_page(false),
             Button::Shuffle => self.play_page(true),
             Button::RandomAlbum => self.play_random_album(),
+            Button::Restore(row) => {
+                if let Some(entry) = self.archive_rows.get(row).map(|row| row.entry.clone()) {
+                    self.bring_back(&entry);
+                }
+            }
         }
     }
 }
@@ -110,18 +122,24 @@ pub(super) fn paint(app: &App, p: &Painter, l: &Layout) {
             theme::TEXT
         };
         // The mark, then the word beside it, together in the middle; the mark alone where there is no room for both.
-        let mark = if button == Button::Shuffle { 20.0 } else { 14.0 };
+        let mark = match button {
+            Button::Shuffle => 20.0,
+            Button::Restore(_) => 0.0,
+            _ => 14.0,
+        };
+        let space = if mark > 0.0 { 8.0 } else { 0.0 };
         let word = draw::width(p, button.label(), &app.fonts.strong);
         let written = rect.width() >= mark + word + 30.0;
-        let whole = if written { mark + 8.0 + word } else { mark };
+        let whole = if written { mark + space + word } else { mark };
         let mid = pos2(rect.center().x - whole / 2.0 + mark / 2.0, rect.center().y);
         match button {
             Button::Play => draw::triangle(p, pos2(mid.x + 1.0, mid.y), 12.0, ink),
             Button::Shuffle => draw::shuffle(p, mid, ink),
             Button::RandomAlbum => draw::die(p, mid, ink),
+            Button::Restore(_) => {}
         }
         if written {
-            draw::text(p, pos2(mid.x + mark / 2.0 + 8.0, mid.y), Align2::LEFT_CENTER, word + 2.0, button.label(), &app.fonts.strong, ink);
+            draw::text(p, pos2(mid.x + mark / 2.0 + space, mid.y), Align2::LEFT_CENTER, word + 2.0, button.label(), &app.fonts.strong, ink);
         }
     }
 }

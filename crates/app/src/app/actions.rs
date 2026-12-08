@@ -81,6 +81,10 @@ enum Action {
     Drop,
     Rename(u64),
     DeletePlaylist(u64),
+    /// Put what the menu is about in the archive: its `about` by place there.
+    Archive(usize),
+    /// Bring it back from the archive.
+    Restore(usize),
 }
 
 /// A menu of things to do, opened on songs or on a playlist.
@@ -89,6 +93,8 @@ pub(super) struct Actions {
     /// The songs it acts on, by track; none for a playlist's own menu.
     tracks: Vec<u32>,
     items: Vec<Action>,
+    /// The album and the artist it was opened on, as the archive keeps them, where it was opened on one.
+    about: Vec<Entry>,
     cursor: usize,
     /// "Delete playlist" was chosen once: choosing it again deletes.
     armed: bool,
@@ -97,7 +103,7 @@ pub(super) struct Actions {
 impl Actions {
     fn new(at: Pos2, tracks: Vec<u32>, items: Vec<Action>) -> Self {
         let cursor = items.iter().position(|item| !matches!(item, Action::Heading(_))).unwrap_or(0);
-        Actions { at, tracks, items, cursor, armed: false }
+        Actions { at, tracks, items, about: Vec::new(), cursor, armed: false }
     }
 
     fn frame(&self, screen: Rect) -> Rect {
@@ -206,17 +212,52 @@ impl App {
                 }
                 None => Vec::new(),
             },
+            Form::Archive => {
+                if let Some(row) = self.archive_row_at(pos, l.main) {
+                    self.archive_list.set(row, self.archive_rows.len());
+                }
+                Vec::new()
+            }
             Form::Settings => Vec::new(),
         }
     }
 
+    /// What a menu opened where the cursor is would be about, as the archive keeps it: the album and the artist of
+    /// the song, the album or the artist the cursor is on, or the page's.
+    fn about(&self) -> Vec<Entry> {
+        let lib = &self.lib;
+        let places = match self.form() {
+            Form::Table if self.picked.len() <= 1 => match self.result.rows.get(self.songs.cursor) {
+                Some(&id) if !lib.tracks[id as usize].missing => vec![self.album_of(id), self.artist_of(id)],
+                _ => Vec::new(),
+            },
+            Form::Grid => self.albums.get(self.albums_grid.cursor).map(|&album| Place::Album(self.album_key(album))).into_iter().collect(),
+            Form::Album => match &self.album {
+                Some(detail) => vec![self.place.clone(), Place::Artist(lib.artists[lib.albums[detail.album as usize].artist as usize].clone())],
+                None => Vec::new(),
+            },
+            Form::Artist => match &self.artist {
+                Some(page) => {
+                    let album = page.album(page.view.cursor).map(|album| Place::Album(self.album_key(album)));
+                    album.into_iter().chain([Place::Artist(page.name.clone())]).collect()
+                }
+                None => Vec::new(),
+            },
+            Form::Artists => self.artist_rows.get(self.artist_list.cursor).map(|row| Place::Artist(lib.artists[row.id as usize].clone())).into_iter().collect(),
+            Form::Archive => self.archive_rows.get(self.archive_list.cursor).map(|row| archived::place_of(&row.entry)).into_iter().collect(),
+            Form::Table | Form::Settings => Vec::new(),
+        };
+        places.iter().filter_map(archived::entry_of).collect()
+    }
+
     /// After the index on screen has changed: where its tracks are, which are liked, and how many songs each playlist has.
     pub(super) fn library_changed(&mut self) {
+        self.archive_changed();
         self.places = Places::new(&self.lib);
         self.likes_changed();
     }
 
-    fn likes_changed(&mut self) {
+    pub(super) fn likes_changed(&mut self) {
         let paths: HashSet<&str> = self.store.liked.iter().map(|entry| entry.path.as_str()).collect();
         let recordings: HashSet<&str> = self.store.liked.iter().map(|entry| entry.recording.as_str()).filter(|r| !r.is_empty()).collect();
         self.liked = self
@@ -225,10 +266,14 @@ impl App {
             .iter()
             .map(|t| !t.missing && (paths.contains(t.path.as_str()) || (!t.mb_recording.is_empty() && recordings.contains(t.mb_recording.as_str()))))
             .collect();
-        // The playlists are of the library: counted only while it is on screen.
+        // The playlists are of the library: counted only while it is on screen, and without the archive's songs, which
+        // they leave out.
         if !self.rest_shown {
-            self.counts = std::iter::once((0, self.places.resolve(&self.store.liked, &self.lib).len()))
-                .chain(self.store.playlists.iter().map(|playlist| (playlist.id, self.places.resolve(&playlist.entries, &self.lib).len())))
+            let shown = |entries: &[crate::playlists::Entry]| {
+                self.places.resolve(entries, &self.lib).into_iter().filter(|&id| !self.lib.is_archived(id)).count()
+            };
+            self.counts = std::iter::once((0, shown(&self.store.liked)))
+                .chain(self.store.playlists.iter().map(|playlist| (playlist.id, shown(&playlist.entries))))
                 .collect();
         }
     }
@@ -329,7 +374,7 @@ impl App {
                 }).map(|row| self.result.rows[row])
             }
             Form::Album => self.album.as_ref().and_then(|album| Self::track_heart_hit(album, l.main, pos)),
-            Form::Grid | Form::Artists | Form::Artist | Form::Settings => None,
+            Form::Grid | Form::Artists | Form::Artist | Form::Archive | Form::Settings => None,
         };
         match hit.filter(|&id| !self.lib.tracks[id as usize].missing) {
             Some(id) => {
@@ -479,14 +524,12 @@ impl App {
         self.store_changed(format!("Deleted the playlist {} ({})", playlist.name, songs(playlist.entries.len())));
     }
 
-    /// Opens the menu for songs at `at`. Missing tracks are left out of it; with none left there is no menu.
+    /// Opens the menu for songs at `at`, and for the album and the artist the cursor is on (see [`Self::about`]).
+    /// Missing tracks are left out of it; with nothing left to do there is no menu.
     fn open_song_actions(&mut self, at: Pos2, tracks: Vec<u32>) {
         let tracks: Vec<u32> = tracks.into_iter().filter(|&id| !self.lib.tracks[id as usize].missing).collect();
-        if tracks.is_empty() {
-            return;
-        }
         let mut items = Vec::new();
-        if !self.rest_shown {
+        if !self.rest_shown && !tracks.is_empty() {
             items.push(Action::Like(!tracks.iter().all(|&id| self.liked[id as usize])));
             let here = match self.listing() {
                 Some(Listing::Playlist(id)) => Some(id),
@@ -497,11 +540,23 @@ impl App {
             items.extend(self.store.playlists.iter().filter(|playlist| Some(playlist.id) != here).map(|playlist| Action::AddTo(playlist.id)));
             items.push(Action::AddToNew);
         }
-        if self.form() == Form::Table && self.listing().is_none() {
+        // An album or an artist goes in the archive, or comes back out; one in it only because its artist is can only
+        // come back with them.
+        let about = if self.rest_shown { Vec::new() } else { self.about() };
+        for (i, entry) in about.iter().enumerate() {
+            if self.archive.holds(entry) {
+                items.push(Action::Restore(i));
+            } else if !self.in_archive() {
+                items.push(Action::Archive(i));
+            }
+        }
+        if self.form() == Form::Table && self.listing().is_none() && !tracks.is_empty() {
             items.push(Action::Drop);
         }
         if !items.is_empty() {
-            self.actions = Some(Actions::new(at, tracks, items));
+            let mut menu = Actions::new(at, tracks, items);
+            menu.about = about;
+            self.actions = Some(menu);
         }
     }
 
@@ -567,6 +622,11 @@ impl App {
                 let row = row_rect(rows, self.artist_list.cursor.saturating_sub(self.artist_list.top), ARTIST_ROW);
                 (self.songs_of_artist(self.artist_list.cursor), pos2(rows.left() + 220.0, row.bottom()))
             }
+            Form::Archive => {
+                let rows = archived::rows_area(l.main);
+                let row = row_rect(rows, self.archive_list.cursor.saturating_sub(self.archive_list.top), archived::ROW);
+                (Vec::new(), pos2(rows.left() + 220.0, row.bottom()))
+            }
             Form::Settings => return,
         };
         self.open_song_actions(at, tracks);
@@ -624,6 +684,7 @@ impl App {
             _ => {}
         }
         let tracks = std::mem::take(&mut menu.tracks);
+        let about = std::mem::take(&mut menu.about);
         self.actions = None;
         match action {
             Action::Like(_) => self.toggle_like(&tracks),
@@ -633,6 +694,8 @@ impl App {
             Action::Drop => self.drop_chosen(),
             Action::Rename(id) => self.start_renaming(id),
             Action::DeletePlaylist(id) => self.delete_playlist(id),
+            Action::Archive(i) => self.put_away(about[i].clone()),
+            Action::Restore(i) => self.bring_back(&about[i]),
             Action::Heading(_) => {}
         }
     }
@@ -655,6 +718,14 @@ impl App {
             Action::Rename(_) => "Rename".to_owned(),
             Action::DeletePlaylist(_) if menu.armed => "Choose again to delete it".to_owned(),
             Action::DeletePlaylist(_) => "Delete playlist".to_owned(),
+            Action::Archive(i) | Action::Restore(i) => {
+                let verb = if matches!(action, Action::Archive(_)) { "Archive" } else { "Restore" };
+                match &menu.about[i] {
+                    Entry::Album(_) => format!("{verb} this album"),
+                    Entry::Artist(name) if name.is_empty() => format!("{verb} Unknown Artist"),
+                    Entry::Artist(name) => format!("{verb} {name}"),
+                }
+            }
         }
     }
 }

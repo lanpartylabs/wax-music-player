@@ -248,13 +248,19 @@ impl App {
         self.album = None;
         self.artist = None;
         self.place = match place {
-            Place::Album(key) => match self.find_album(&key) {
-                Some(id) => {
-                    self.album = Some(Detail::open(&self.lib, id, self.state()));
+            // An album or an artist put in the archive is found only from the Archive, and the archive's only there.
+            Place::Album(key) => match self.find_album(&key).map(|id| Detail::open(&self.lib, id, &self.keep_to())) {
+                Some(detail) if !detail.tracks.is_empty() => {
+                    self.album = Some(detail);
                     Place::Album(key)
                 }
-                None => {
-                    self.notice = Some((format!("{} is not in the library any more", key.name), Instant::now()));
+                found => {
+                    let said = match found {
+                        Some(_) if self.in_archive() => format!("{} is not in the Archive any more", key.name),
+                        Some(_) => format!("{} is in the Archive", key.name),
+                        None => format!("{} is not in the library any more", key.name),
+                    };
+                    self.notice = Some((said, Instant::now()));
                     Place::Section(self.section)
                 }
             },
@@ -264,7 +270,12 @@ impl App {
                     Place::Artist(name)
                 }
                 None => {
-                    self.notice = Some((format!("Nothing by {name} is in the library"), Instant::now()));
+                    let said = match self.in_archive() {
+                        true => format!("Nothing by {name} is in the Archive"),
+                        false if self.archive.holds(&Entry::Artist(name.clone())) => format!("{name} is in the Archive"),
+                        false => format!("Nothing by {name} is in the library"),
+                    };
+                    self.notice = Some((said, Instant::now()));
                     Place::Section(self.section)
                 }
             },
@@ -297,6 +308,7 @@ impl App {
         match self.form() {
             Form::Grid => Spot { cursor: self.albums_grid.cursor, top: 0, scroll: self.albums_grid.scroll },
             Form::Artists => list(&self.artist_list),
+            Form::Archive => list(&self.archive_list),
             Form::Table => list(&self.songs),
             Form::Album => self.album.as_ref().map_or_else(Spot::default, |album| list(&album.list)),
             Form::Artist => self.artist.as_ref().map_or_else(Spot::default, |page| Spot { cursor: page.view.cursor, top: 0, scroll: page.view.scroll }),
@@ -316,6 +328,7 @@ impl App {
                 self.albums_grid.scroll = spot.scroll;
             }
             Form::Artists => list(&mut self.artist_list, self.artist_rows.len()),
+            Form::Archive => list(&mut self.archive_list, self.archive_rows.len()),
             Form::Table => {
                 list(&mut self.songs, self.result.rows.len());
                 self.picked.clear();
